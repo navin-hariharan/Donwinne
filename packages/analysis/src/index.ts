@@ -54,7 +54,7 @@ export { explore, karpMiller, coverabilityApplies, terminalComponents, pathTo, F
 export type { StateSpace, Coverability, TerminalAnalysis } from "./statespace";
 export type * from "./types";
 
-export { buildTransitionSystem, interleavingSystem, transitionSystemFromGraph, markingOf, labelText, deadStates, openStates, predecessors, stateCount } from "./ts";
+export { buildTransitionSystem, interleavingSystem, transitionSystemFromGraph, markingOf, labelText, deadStates, openStates, predecessors } from "./ts";
 export type { TransitionSystem, TransitionSystemOptions, BuildTransitionSystemOptions, ColourView, GraphInput, Predecessors } from "./ts";
 export { transitionSystemFromStepGraph } from "./stepgraph";
 export type { StepGraphLike, StepElement, StepGraphOptions } from "./stepgraph";

@@ -10,7 +10,7 @@ export { buildModel, parameterize, classifyRate, alphaCut, peakValue, Simulation
 export type { SimModel, SimPlace, SimTransition, SimArc, SimObserver, FuzzyParam } from "./model";
 export { Engine } from "./engine";
 export type { EngineConfig, RunOutput } from "./engine";
-export { RateEnv, rateFunction, binomial, RATE_FUNCTIONS } from "./rates";
+export { RateEnv, rateFunction, binomial } from "./rates";
 export type { RateContext, RateArc } from "./rates";
 export { makeStepper, luFactor, luSolve } from "./ode";
 export type { OdeSolverName, Stepper, Rhs } from "./ode";

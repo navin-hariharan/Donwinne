@@ -464,8 +464,8 @@ The thesis tests are the reference for the reproduction figures given in
    [io/src/index.ts](../packages/io/src/index.ts). Throw an `Error` naming what the format cannot express: the editor
    uses that message to explain why the format is unavailable.
 2. Add an entry to `EXPORT_FORMATS` in [fileOps.ts](../packages/editor/src/fileOps.ts): an `id`, a `label`, the
-   extension, the MIME type, `applies` (which classes it suits) and `run`. Exporters are looked up by name with
-   `ioFn("exportXyz")`, so a missing function simply hides the format.
+   extension, the MIME type, `applies` (which classes it suits) and `run`, which calls the exporter directly
+   (`run: (n) => io.exportXyz(n)`).
 3. For the desktop app, add a menu item to the "Export As" submenu in
    [apps/desktop/src/main.ts](../apps/desktop/src/main.ts) with the command `export:<id>`; the editor's
    `runCommand` already handles every `export:` command.

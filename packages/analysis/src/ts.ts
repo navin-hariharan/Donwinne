@@ -50,9 +50,6 @@ export interface TransitionSystemOptions {
   signal?: AbortSignal;
 }
 
-/** Number of states. */
-export const stateCount = (ts: TransitionSystem) => ts.markings.length;
-
 /** Marked places of state s by display name. */
 export function markingOf(ts: TransitionSystem, s: number): Record<string, number> {
   const r: Record<string, number> = {};

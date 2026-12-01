@@ -22,9 +22,6 @@ importers:
       '@xmldom/xmldom':
         specifier: ^0.9.12
         version: 0.9.12
-      electron:
-        specifier: ^44.11.3
-        version: 44.11.3
       elkjs:
         specifier: 0.9.3
         version: 0.9.3

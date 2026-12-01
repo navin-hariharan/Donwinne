@@ -177,8 +177,8 @@ describe("Fig. 4.10: the bidirectional step (Def. 12)", () => {
 
   it("p1 has two control places after the composition: p0 = cp^ε(p1) and p7 = cp^t4(p1) (Sec. 4.3.2.2.1)", () => {
     const n = fig410();
-    const into = (pl: string) => n.arcs.filter((a) => a.kind === "inhibitor" && nm(n, a.target) === "t1").map((a) => nm(n, a.source)).sort();
-    expect(into("t1")).toEqual(["p0", "p7"]);
+    const into = () => n.arcs.filter((a) => a.kind === "inhibitor" && nm(n, a.target) === "t1").map((a) => nm(n, a.source)).sort();
+    expect(into()).toEqual(["p0", "p7"]);
   });
 
   it("Sec. 4.3.2.1: no second backward composition on the same gluing pairs", () => {
