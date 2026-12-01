@@ -737,12 +737,6 @@ export function initialMarking(cn: CompiledNet): Marking {
   return m;
 }
 
-export interface Firing {
-  transition: number;
-  binding: Binding;
-}
-
-/** Result of checking one binding. */
 interface Effect {
   consume: Map<number, Multiset>;
   produce: Map<number, Multiset>;
@@ -969,11 +963,6 @@ export function showBinding(b: Binding): string {
 /** Short display form of a place's tokens: a count for P/T, a multiset for coloured nets. */
 export function showTokens(cn: CompiledNet, m: Multiset): string {
   return cn.coloured ? m.toString() : String(m.size);
-}
-
-/** Marking as editable text (P/T count or coloured multiset expression). */
-export function markingText(cn: CompiledNet, m: Multiset): string {
-  return cn.coloured ? m.toString() : m.size === 0 ? "" : String(m.size);
 }
 
 export function markingKey(M: Marking): string {

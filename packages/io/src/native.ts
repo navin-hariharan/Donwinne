@@ -30,7 +30,6 @@ import {
 } from "@pns/core";
 
 export const NATIVE_FORMAT = "pns/1";
-export const NATIVE_EXTENSION = ".pns.json";
 
 /** Every net class this version understands. */
 export const NET_CLASSES = Object.keys(NET_CLASS_LABELS) as NetClass[];

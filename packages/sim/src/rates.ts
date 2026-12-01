@@ -119,16 +119,3 @@ export function rateFunction(env: RateEnv, name: string, args: Value[]): Value |
   }
   return undefined;
 }
-
-/** Names of the rate functions understood by the simulator, for editor completion. */
-export const RATE_FUNCTIONS = [
-  "MassAction",
-  "BioMassAction",
-  "BioLevelInterpretation",
-  "MichaelisMenten",
-  "ImmediateFiring",
-  "TimedFiring",
-  "FixedTimedFiring_Single",
-  "FixedTimedFiring_Periodic",
-  "binomial",
-] as const;

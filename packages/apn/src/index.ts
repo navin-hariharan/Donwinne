@@ -1,6 +1,5 @@
 // Konios (2015) Ambient Petri Nets: APN and T-APN semantics, building blocks, composition,
 // the APN -> T-APN construction and the case-study models.
-export {};
 // Step semantics, CRG, T-APN, construction φ and equivalence (Konios ch. 3, 5, 6).
 export * from "./semantics";
 export * from "./steps";

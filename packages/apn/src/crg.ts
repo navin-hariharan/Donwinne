@@ -5,7 +5,7 @@
 
 import { Marking, Net, markingKey } from "@pns/core";
 import { AmbientNet, ambientErrors, ambientInitialMarking, asAmbient, markingPairs, markingRecord } from "./semantics";
-import { CapacityRule, Step, enabledSteps, fireStep, showStep, stepKey } from "./steps";
+import { CapacityRule, Step, enabledSteps, fireStep, showStep } from "./steps";
 
 /**
  * A step transition system STS = (Q, Δ, q0) (Def. 5) in a plain shape other tools can consume:
@@ -159,9 +159,6 @@ export async function concurrentReachabilityGraphAsync(net: Net | AmbientNet, op
   return b.finish();
 }
 
-/** Short name of the CRG: crg(net) is concurrentReachabilityGraph(net). */
-export const crg = concurrentReachabilityGraph;
-
 /** A CRG with readable states and labels, for display: markings as (p, c) pairs and steps as text. */
 export interface CrgView {
   states: { id: number; label: string; pairs: string[]; marking: Record<string, string>; dead: boolean; initial: boolean }[];
@@ -206,10 +203,4 @@ export function runStepSequence(
     }
   }
   return { ok: true, markings };
-}
-
-/** Edge lookup helper: the successor of state i under step U, or undefined. */
-export function successor(g: StepTransitionSystem, from: number, step: Step): number | undefined {
-  const k = stepKey(step);
-  return g.edges.find((e) => e.from === from && stepKey(e.step) === k)?.to;
 }

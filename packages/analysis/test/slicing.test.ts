@@ -226,8 +226,6 @@ function projections(ts: TransitionSystem, idx: number[]): Set<string> {
   return out;
 }
 
-const subset = (a: Set<string>, b: Set<string>) => [...a].every((x) => b.has(x));
-
 describe("slicing on random nets (normal, read, inhibitor, reset and equal arcs, capacities)", () => {
   const exact: SlicingAlgorithm[] = ["ctlStarX", "apnSlicing", "abstract", "abstractParallel", "basic", "safety"];
   for (const extended of [false, true, "all"] as const)

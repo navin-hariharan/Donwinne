@@ -257,13 +257,6 @@ export async function svgToPng(svg: string, w: number, h: number, scale = 2): Pr
 
 // ---------- other formats ----------
 
-type IoFn = (net: Net) => string;
-/** Look up an exporter by name, so formats appear as soon as the io package provides them. */
-function ioFn(name: string): IoFn | undefined {
-  const f = (io as unknown as Record<string, unknown>)[name];
-  return typeof f === "function" ? (f as IoFn) : undefined;
-}
-
 export function snoopyExtension(net: Net): string {
   return io.snoopyExtension(net.netClass, net);
 }
@@ -284,16 +277,16 @@ const plain = (c: NetClass) => petri(c) && !isColoured(c);
 const discrete = (c: NetClass) => ["pt", "xpt", "timed", "stochastic", "music"].includes(c);
 
 export const EXPORT_FORMATS: ExportFormat[] = [
-  { id: "snoopy", label: "Snoopy file", ext: (n) => snoopyExtension(n), type: "application/xml", applies: () => !!ioFn("exportSnoopy"), run: (n) => ioFn("exportSnoopy")!(n), warnings: (n) => io.exportSnoopyWithWarnings(n).warnings },
+  { id: "snoopy", label: "Snoopy file", ext: (n) => snoopyExtension(n), type: "application/xml", applies: () => true, run: (n) => io.exportSnoopy(n), warnings: (n) => io.exportSnoopyWithWarnings(n).warnings },
   { id: "pnml", label: "PNML", ext: () => "pnml", type: "application/xml", applies: petri, run: (n) => exportPnml(n) },
-  { id: "andl", label: "ANDL (Charlie, Marcie, Spike)", ext: () => "andl", type: "text/plain", applies: (c) => plain(c) && !!ioFn("exportAndl"), run: (n) => ioFn("exportAndl")!(n) },
-  { id: "candl", label: "CANDL (coloured ANDL)", ext: () => "candl", type: "text/plain", applies: (c) => isColoured(c) && !!ioFn("exportCandl"), run: (n) => ioFn("exportCandl")!(n) },
-  { id: "lola", label: "LoLA", ext: () => "lola", type: "text/plain", applies: (c) => discrete(c) && !!ioFn("exportLola"), run: (n) => ioFn("exportLola")!(n) },
-  { id: "tina", label: "TINA (.net)", ext: () => "net", type: "text/plain", applies: (c) => discrete(c) && !!ioFn("exportTina"), run: (n) => ioFn("exportTina")!(n) },
-  { id: "apnn", label: "APNN", ext: () => "apnn", type: "text/plain", applies: (c) => discrete(c) && !!ioFn("exportApnn"), run: (n) => ioFn("exportApnn")!(n) },
-  { id: "prism", label: "PRISM model", ext: () => "sm", type: "text/plain", applies: (c) => c === "stochastic" && !!ioFn("exportPrism"), run: (n) => ioFn("exportPrism")!(n) },
-  { id: "sbml", label: "SBML", ext: () => "sbml", type: "application/xml", applies: (c) => plain(c) && !!timeBase(c) && !!ioFn("exportSbml"), run: (n) => ioFn("exportSbml")!(n) },
-  { id: "csv", label: "Declarations as CSV", ext: () => "csv", type: "text/csv", applies: (c) => petri(c) && !!ioFn("exportCsvDeclarations"), run: (n) => ioFn("exportCsvDeclarations")!(n) },
+  { id: "andl", label: "ANDL (Charlie, Marcie, Spike)", ext: () => "andl", type: "text/plain", applies: plain, run: (n) => io.exportAndl(n) },
+  { id: "candl", label: "CANDL (coloured ANDL)", ext: () => "candl", type: "text/plain", applies: isColoured, run: (n) => io.exportCandl(n) },
+  { id: "lola", label: "LoLA", ext: () => "lola", type: "text/plain", applies: discrete, run: (n) => io.exportLola(n) },
+  { id: "tina", label: "TINA (.net)", ext: () => "net", type: "text/plain", applies: discrete, run: (n) => io.exportTina(n) },
+  { id: "apnn", label: "APNN", ext: () => "apnn", type: "text/plain", applies: discrete, run: (n) => io.exportApnn(n) },
+  { id: "prism", label: "PRISM model", ext: () => "sm", type: "text/plain", applies: (c) => c === "stochastic", run: (n) => io.exportPrism(n) },
+  { id: "sbml", label: "SBML", ext: () => "sbml", type: "application/xml", applies: (c) => plain(c) && !!timeBase(c), run: (n) => io.exportSbml(n) },
+  { id: "csv", label: "Declarations as CSV", ext: () => "csv", type: "text/csv", applies: petri, run: (n) => io.exportCsvDeclarations(n) },
   { id: "dnf", label: "Minimal cut sets (DNF)", ext: () => "dnf.txt", type: "text/plain", applies: isFaultTree, run: (n) => exportDnf(n) },
   { id: "tikz", label: "LaTeX (TikZ picture)", ext: () => "tex", type: "text/x-tex", applies: () => true, run: (n) => netTikz(n) },
   { id: "svg", label: "SVG image", ext: () => "svg", type: "image/svg+xml", applies: () => true, run: (n) => netSvg(n) },
@@ -369,12 +362,8 @@ export function importAny(text: string, name: string): { net: Net; warnings: str
   if (/\.dnf(\.txt)?$/i.test(name) || /^\s*[A-Za-z_][\w-]*\s*([&|*+,]|and|or)/i.test(trimmed) && !/\[/.test(trimmed.slice(0, 200))) {
     return { net: importDnf(text, { name: baseName(name, "fault tree") }), warnings: [], native: false };
   }
-  const andl = (io as unknown as Record<string, unknown>).importAndl as ((t: string) => Net | { net: Net; warnings: string[] }) | undefined;
-  if (andl) {
-    const r = andl(text);
-    return "net" in r ? { net: r.net, warnings: r.warnings, native: false } : { net: r, warnings: [], native: false };
-  }
-  throw new Error("Unknown file format");
+  const { net, warnings } = io.importAndl(text);
+  return { net, warnings, native: false };
 }
 
 /** Print the drawing of the current page (the browser's print dialog also saves as PDF). */

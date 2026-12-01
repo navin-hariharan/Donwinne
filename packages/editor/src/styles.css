@@ -319,13 +319,6 @@ kbd {
   flex: 1;
 }
 
-.sim-controls {
-  padding: 2px 6px;
-  background: var(--enabled-fill);
-  border-radius: 8px;
-  gap: 4px;
-}
-
 .segmented {
   display: flex;
   border: 1px solid var(--border);
