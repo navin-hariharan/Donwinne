@@ -346,3 +346,39 @@ among them one net with a transition at each of the levels L0, L1, L2 and L3.
   switching to a coloured class without a Dot colour set.
 
 **Checked:** 821 tests pass (712 before), typecheck clean for the web and desktop apps, web build OK.
+
+## Update 9: release checks
+
+**Scheduled transitions are validated.** A schedule (`FixedTimedFiring_Single`, `FixedTimedFiring_Periodic` or a text schedule `begin, repetition, end`) used to be taken as written. Extra values were dropped without a word, a repetition of 0 or a negative one, an end before the begin, or a value that is not a finite number gave a run that hung or fired at the wrong times. Now:
+
+- Too many or too few values, values that are not finite, a repetition that is not positive and an end before the begin are reported in the Problems panel (`Schedule of t: …`) and stop the simulation with the same message.
+- A schedule that would fire more than 10,000,000 times is rejected instead of running out of memory.
+- A schedule whose firing times all lie before the start is reported as a warning: the transition never fires.
+- The first firing at or after the start is computed directly, so a schedule that began long before the start no longer steps through every earlier firing.
+
+**Duplicate declarations are rejected.** An enum colour set that lists a value twice, a constant or variable declared twice, and an enum value with the name of a constant, colour set or variable are now errors. The same value in two different enum sets is still allowed, as in Fig. 3.1 of the thesis. Opening a native, ANDL or CANDL file with a colour set declared twice, or with a value listed twice, gives a clear error.
+
+**Bugs found by the new tests and fixed.**
+
+- Hybrid simulation: a discrete transition enabled when a continuous place crosses a threshold fired at the end of the solver step, which could be much later than the crossing. The crossing is now found by bisection, and the transition fires there.
+- Hybrid simulation: a flow that emptied a continuous place within one step drove it below zero, and clamping it back to zero created mass. The step is now shortened to the moment the place reaches zero.
+- Snoopy: a logical place drawn only once lost its logical flag on import, and the exporter did not write it. Both directions keep it now.
+
+**New tests.**
+
+| Area | Tests | What they check |
+| --- | --- | --- |
+| Schedules | `schedule` (51) | Every rule above, in the checker and in the simulator |
+| Declarations | `declarations` (12) | Duplicate colour sets, values, constants and variables, in the editor and on import |
+| APN and T-APN | `oracle` (242) | A second, independent implementation of the step rules, written from the definitions, compared with the library on 40 random APNs and T-APNs: enabled steps, maximal and multiset steps, conflicts and the CRG, under the strict, weak and automatic capacity rules |
+| Hybrid simulation | `hybrid-edge` (40) | Threshold events between steps, pulses on flows against the closed form, non-negativity and conservation, very small and very large values, zero rates and delays, stiff flows and output grids |
+| Snoopy | `snoopy-interop` (77) | The nine real Snoopy files and a hand-written one: import, export and re-import keep structure, attributes and simulation results; the published models match an independent solver or their closed form |
+| Exporters | `semantic-roundtrip` (335) | The reachability graph of every exported net equals the original's (native, PNML, Snoopy, ANDL, CANDL), and LoLA, TINA, APNN, SBML and PRISM output read back by independent readers |
+| Large state spaces | `scale` (10) and `bench/statespace.bench.ts` | Nets with known numbers of markings (2^16 toggles, a token ring with 352,716 markings, dining philosophers with Lucas numbers), CTL and stubborn sets at that size; the benchmark goes to 1.86 million markings |
+| Deployment | `deploy-config` (28) and `pnpm test:deploy` | The PWA manifest, icons, service worker and nginx headers; desktop packaging, versions, window security and IPC; the release workflow. `pnpm test:deploy` builds both apps, checks the PWA offline in Chromium and starts the desktop app |
+
+Benchmarks on one development machine: 1,352,078 markings of a token ring in 2.1 s; 1,860,498 markings of 30 dining philosophers in 13.9 s; on 18 independent one-shot transitions, stubborn sets explore 19 states in 0.3 ms against 0.5 s for the full graph.
+
+**Tooling.** `pnpm typecheck` now also checks the tests, benchmarks and scripts, and the desktop app. `@types/node` and `playwright` are new development dependencies.
+
+**Checked:** 1616 tests in 60 files pass (821 before), typecheck clean, web and desktop builds OK, `pnpm test:deploy` passes, and the desktop app starts and draws the editor.

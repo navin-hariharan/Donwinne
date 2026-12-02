@@ -625,15 +625,21 @@ The full list, with touch gestures, is in [docs/editor.md#keyboard-shortcuts](do
 ## Testing
 
 ```sh
-pnpm test        # 637 tests in 37 files
-pnpm typecheck
+pnpm test          # 1616 tests in 60 files
+pnpm typecheck     # sources, tests and the desktop app
+pnpm test:deploy   # builds the web and desktop apps and checks them in a browser and in Electron
+pnpm bench         # state-space benchmarks
 ```
 
 The tests cover the firing rules and the expression language; the simulators against known solutions (exponential
 decay, Lotka–Volterra, the stiff Robertson problem) and seeded reproducibility; invariants and properties, cross-checked
 between independent algorithms; fault tree cut sets, probabilities and importance measures; every file format,
 including real Snoopy files; the APN definitions, step semantics, building blocks, composition (against the thesis's
-figures), the construction φ and equivalence; CTL; and the thesis's chapter 7 results. See
+figures), the construction φ and equivalence; CTL; and the thesis's chapter 7 results. They also check APN and T-APN
+steps against an independent implementation on random nets, compare the behaviour of every exported file with the
+original net, run real Snoopy files through import, export and simulation, validate firing schedules, push the hybrid
+simulator to its numerical edge cases, explore state spaces of over a million markings, and check the PWA and desktop
+packaging. See
 [docs/architecture.md#testing](docs/architecture.md#testing).
 
 ---

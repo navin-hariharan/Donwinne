@@ -562,7 +562,8 @@ class SnoopyImporter {
     copies.forEach(({ g, net }, i) => {
       const id = this.fresh(i === 0 ? `${prefix}${e.id}` : `${prefix}${e.id}_${i + 1}`);
       const node = make(id, g);
-      if (copies.length > 1) (node as Place).logical = true;
+      // A node Snoopy marks logical stays logical with one copy too (its other copies may come later).
+      if (copies.length > 1 || (copies.length === 1 && val(e, "Logic")?.trim() === "1")) (node as Place).logical = true;
       if (g) {
         this.byGraphic.set(g.id, id);
         this.graphicData.set(g.id, e.id);
@@ -1535,7 +1536,7 @@ class SnoopyExporter {
       this.writeAttr(4, "ID", String(this.classId(d.cls)), gs({ show: false, xoff: 25, yoff: 20 }));
       if (isPlace) this.writePlaceAttrs(m as Place, gs);
       else this.writeTransitionAttrs(d, m as Transition, gs);
-      this.writeAttr(4, "Logic", d.logical && d.graphics.length > 1 ? "1" : "0", []);
+      this.writeAttr(4, "Logic", d.logical ? "1" : "0", []);
     }
     this.writeAttr(4, "Comment", m.comment ?? "", gs(isPlace ? { show: true, yoff: 40 } : { show: true, xoff: 40 }));
     o.push(4, `<graphics count="${d.graphics.length}">`);

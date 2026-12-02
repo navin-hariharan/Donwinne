@@ -4,6 +4,7 @@ export {
   NET_CLASSES,
   SOUND_INSTRUMENTS,
   TRANSITION_KINDS,
+  checkDeclarations,
   checkStructure,
   parseNet,
   serializeNet,

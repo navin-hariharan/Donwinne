@@ -293,16 +293,16 @@ describe("stubborn sets", () => {
       if (pt.errors.length) continue;
       const full = interleavingSystem(pt, { maxStates: 3000 });
       if (!full.complete) continue;
-      const deadFull = new Set(deadStates(full).map((s) => full.markings[s].join(",")));
+      const deadFull = new Set(deadStates(full).map((s) => Array.from(full.markings[s]).join(",")));
       const red = stubbornSystem(pt, { maxStates: 3000 });
       expect(red.complete).toBe(true);
-      expect(new Set(deadStates(red).map((s) => red.markings[s].join(","))), `seed ${seed}`).toEqual(deadFull);
+      expect(new Set(deadStates(red).map((s) => Array.from(red.markings[s]).join(","))), `seed ${seed}`).toEqual(deadFull);
       expect(red.markings.length).toBeLessThanOrEqual(full.markings.length);
       if (red.markings.length < full.markings.length) reduced++;
       const vis = [seed % pt.places.length];
       const rv = stubbornSystem(pt, { maxStates: 3000, visible: vis });
       expect([...projections(rv, vis)].sort(), `visible, seed ${seed}`).toEqual([...projections(full, vis)].sort());
-      expect(new Set(deadStates(rv).map((s) => rv.markings[s].join(",")))).toEqual(deadFull);
+      expect(new Set(deadStates(rv).map((s) => Array.from(rv.markings[s]).join(",")))).toEqual(deadFull);
     }
     expect(reduced).toBeGreaterThan(5);
   });

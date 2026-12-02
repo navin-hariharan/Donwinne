@@ -176,6 +176,27 @@ export function checkStructure(net: Net): void {
       cur = parentOf.get(cur);
     }
   }
+  checkDeclarations(net);
+}
+
+/**
+ * Declarations an imported model must not repeat: a colour set name, or a value within one
+ * enumeration or string colour set. Such a file is ambiguous (which set, which position of the
+ * value?), so importing it would silently change the model. Clashes between names of different
+ * kinds are reported later by compile, as errors the editor shows.
+ */
+export function checkDeclarations(net: Net): void {
+  const sets = new Set<string>();
+  for (const cs of net.declarations.colourSets) {
+    if (sets.has(cs.name)) throw new Error(`The colour set "${cs.name}" is declared more than once.`);
+    sets.add(cs.name);
+    if (cs.type !== "enum" && cs.type !== "string") continue;
+    const seen = new Set<string>();
+    for (const v of cs.values ?? []) {
+      if (seen.has(v)) throw new Error(`The colour set "${cs.name}" lists the value "${v}" more than once.`);
+      seen.add(v);
+    }
+  }
 }
 
 function readCommon(r: Reader, o: Record<string, unknown>, what: string, n: Place | Transition) {

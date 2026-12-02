@@ -414,23 +414,46 @@ pnpm exec vitest run -t "Fig. 4.10"         # tests whose name matches
 pnpm typecheck                              # types
 ```
 
-[vitest.config.ts](../vitest.config.ts) runs every `packages/*/test/**/*.test.ts` in the Node environment (the
-editor's tests drive the store and its logic without a browser), with the `@pns/*` aliases.
+[vitest.config.ts](../vitest.config.ts) runs every `packages/*/test/**/*.test.ts` and `apps/test/**/*.test.ts` in the
+Node environment (the editor's tests drive the store and its logic without a browser), with the `@pns/*` aliases.
+`pnpm typecheck` checks the sources, the tests, the benchmarks and the scripts ([tsconfig.test.json](../tsconfig.test.json))
+and the desktop app.
 
-The full suite has **35 test files and 613 tests**, and takes about 80 seconds; most of that is the thesis
-reproduction in `thesis.test.ts`.
+The full suite has **60 test files and 1616 tests**, and takes under a minute.
 
 ### What the tests cover
 
 | Package | Test files (tests) | What they check |
 | --- | --- | --- |
-| core | `semantics` (15), `snoopy-features` (19), `ambient` (5) | Expressions, P/T, extended and coloured firing, logical places, modifier arcs, fixed places, colour sets, user and math functions, observers, the APN class checks |
-| sim | `sim` (33), `snoopy-features` (20) | Stochastic, continuous and hybrid simulation, timed nets, unfolding, Snoopy feature parity |
-| analysis | `analysis` (50), `verification` (23), `ctl` (14), `crosscheck` (3), `thesis` (19), `slicing` (21) | Incidence matrix, invariants, structural properties, siphons and traps, behaviour, Snoopy samples, cross-checks on random nets; CTL parser and checker, truncated state spaces; templates, paths, fault tolerance, the colour-blind projection; every result of chapter 7 of the thesis; slicing (survey Fig. 7, chapter Figs 7-10, random nets against the full state space) and stubborn sets |
-| apn | `semantics` (28), `blocks` (18), `compose-figures` (24), `compose-properties` (16), `construction` (20), `cases` (26) | APN and T-APN classes and step semantics, the CRG (Def. 5); building blocks (Defs 6, 7, 11, Fig. 4.1); Figs 4.7 to 4.12; Sec. 4.3 and 4.4 properties; the construction φ on Figs 6.1 and 6.3 and equivalence; the case studies, their T-APNs and the editor examples |
-| ft | `analysis` (17), `translate` (11) | Cut sets, probabilities, importance, Monte Carlo of dynamic gates, translation to Petri nets, DNF import, layout |
-| io | `native` (38), `snoopy` (36), `pnml` (31), `exporters` (35), `candl` (14), `snoopy-features` (13), `ambient` (4) | Every file format, round trips, Snoopy samples, APN and T-APN files |
-| editor | `ambient` (6), `ux` (8), `responsive` (5), `editing` (3), `framework` (3) | The step token game and building blocks in the editor, editing, arc checks, screen classes, the framework pipeline |
+| core | `semantics` (21), `snoopy-features` (19), `ambient` (5), `transform` (6) | Expressions, P/T, extended and coloured firing, logical places, modifier arcs, fixed places, colour sets, user and math functions, observers, the APN class checks, duplicate declarations and enum values |
+| sim | `sim` (46), `snoopy-features` (20), `schedule` (51), `hybrid-edge` (40) | Stochastic, continuous and hybrid simulation, timed nets, unfolding, Snoopy feature parity; scheduled transitions (arity, finite values, positive repetition, end after begin, firing-count limit, first firing at or after the start); hybrid edge cases (threshold events between solver steps, discrete pulses on flows against the closed form, non-negativity and conservation, very small and very large magnitudes, zero rates and delays, stiff flows and output grids) |
+| analysis | `analysis` (50), `classic` (28), `verification` (23), `slicing` (32), `thesis` (19), `steps` (18), `ctl` (14), `scale` (10), `crosscheck` (3), `evaluation` (3), `limits` (3), `templates-unique` (1) | Incidence matrix, invariants, structural properties, siphons and traps, behaviour, Snoopy samples, cross-checks on random nets; CTL parser and checker, truncated state spaces; templates, paths, fault tolerance, the colour-blind projection; every result of chapter 7 of the thesis; slicing and stubborn sets; state spaces with known sizes up to 352,716 markings (toggles, token rings, dining philosophers) |
+| apn | `oracle` (242), `semantics` (31), `cases` (26), `compose-figures` (25), `theorem1` (24), `compose-properties` (20), `construction` (20), `blocks` (18), `unknown` (3) | APN and T-APN classes and step semantics, the CRG (Def. 5); an independent implementation of the step rules (enabled steps, maximal and multiset steps, conflicts, strict and weak capacity) compared with the library on 40 random APNs and T-APNs; building blocks; Figs 4.7 to 4.12; Sec. 4.3 and 4.4 properties; the construction φ and equivalence; the case studies |
+| ft | `analysis` (17), `translate` (11), `fuzz-audit` (9) | Cut sets, probabilities, importance, Monte Carlo of dynamic gates, translation to Petri nets, DNF import, layout |
+| io | `semantic-roundtrip` (335), `snoopy-interop` (77), `native` (39), `snoopy` (36), `exporters` (35), `pnml` (31), `audit` (17), `candl` (14), `snoopy-features` (13), `declarations` (12), `fuzz` (5), `ambient` (4) | Every file format and round trip; the reachability graph of every exported net compared with the original (native, PNML, Snoopy, ANDL/CANDL) and independent readers for LoLA, TINA, APNN, SBML and PRISM output; real Snoopy files imported, exported, re-imported and simulated against independent solutions; duplicate colour sets and values in imported files |
+| editor | `docs` (15), `multi` (12), `framework` (11), `survey-cases` (11), `canvas` (9), `audit-store` (8), `differential` (8), `ux` (8), `ambient` (6), `watermark` (6), `responsive` (5), `editing` (4), `elements` (3), `rgexport` (3), `trail` (3) | The step token game and building blocks in the editor, editing, arc checks, screen classes, the framework pipeline, the docs viewer |
+| apps | `deploy-config` (28) | PWA manifest, icons and service worker; nginx caching and security headers; desktop packaging, versions, window security and IPC channels; the release workflow |
+
+### Real Snoopy files
+
+`snoopy-interop` uses the nine files in [packages/io/test/samples](../packages/io/test/samples), written by Snoopy itself
+(revisions 1.22 and 2.0, from a published set of computational-biology models), and a hand-written file. Each is imported, exported and imported again, and must keep its
+structure, attributes and simulation results. The models with known behaviour are also simulated and compared with an
+independent solver or a closed-form result: the SIR model and the feedback loop against a fourth-order Runge–Kutta solver,
+exponential growth against V = 10e^{μt}, and the stochastic examples against their Poisson and decay means.
+
+### Deployment checks
+
+`pnpm test:deploy` ([scripts/deploy-smoke.mjs](../scripts/deploy-smoke.mjs)) builds the web app, serves it under a
+sub-path with the cache headers of `docker/nginx.conf`, and opens it in headless Chromium: the editor must render without
+console errors, the manifest and icons must load, the service worker must activate and cache exactly the files of the
+build, and the app must reload with the network off. It then bundles the desktop app, checks that the sandboxed preload
+needs only `electron`, and, when the Electron binary is installed, starts the app in its `--screenshot` mode.
+
+### Benchmarks
+
+`pnpm bench` runs [bench/statespace.bench.ts](../bench/statespace.bench.ts): reachability graphs of growing size (up to
+1.86 million markings for 30 dining philosophers), CTL checking on them, and stubborn-set reduction against the full graph.
 
 The thesis tests are the reference for the reproduction figures given in
 [Reproducing the thesis's results](ambient-petri-nets.md#reproducing-the-thesiss-results).

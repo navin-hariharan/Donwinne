@@ -1,4 +1,5 @@
 import { Arc, ArcKind, Net, NetClass, Transition, emptyNet } from "@pns/core";
+import type { Series } from "@pns/sim";
 
 export type P = [name: string, marking: string, extra?: { continuous?: boolean; colourSet?: string; capacity?: number; fixed?: boolean }];
 export type T = [name: string, extra?: Partial<Transition>];
@@ -14,7 +15,7 @@ export function mk(netClass: NetClass, places: P[], transitions: T[], arcs: A[],
   return net;
 }
 
-export function series(trace: { series: { name: string; values: number[]; aggregate?: boolean }[] }, name: string, aggregate?: boolean) {
+export function series(trace: { series: Series[] }, name: string, aggregate?: boolean): Series {
   const s = trace.series.find((x) => x.name === name && (aggregate === undefined || !!x.aggregate === aggregate));
   if (!s) throw new Error(`no series ${name}`);
   return s;

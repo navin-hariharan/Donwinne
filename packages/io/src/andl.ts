@@ -70,6 +70,7 @@ import {
   splitParams,
   weightOf,
 } from "./text-common";
+import { checkDeclarations } from "./native";
 
 const ANDL_CLASSES: NetClass[] = ["pt", "xpt", "timed", "music", "stochastic", "continuous", "hybrid"];
 const CANDL_CLASSES: NetClass[] = ["coloured", "colouredStochastic", "colouredContinuous", "colouredHybrid"];
@@ -788,6 +789,11 @@ class AndlParser {
     if (net.arcs.some((a) => a.kind !== "normal") && net.netClass === "pt") net.netClass = "xpt";
     // exportCandl writes places without a colour set as "Dot"; declare it if the file does not.
     if (coloured && net.places.some((p) => p.colourSet === "Dot") && !sets.some((c) => c.name === "Dot")) sets.unshift({ name: "Dot", type: "dot" });
+    try {
+      checkDeclarations(net);
+    } catch (e) {
+      throw new Error(`ANDL: ${(e as Error).message}`);
+    }
     for (const t of net.transitions) {
       if (t.rate)
         try {

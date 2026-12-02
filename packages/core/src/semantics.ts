@@ -37,6 +37,7 @@ import {
 } from "./expr";
 import { Multiset } from "./multiset";
 import { AMBIENT_DEFAULT_CAPACITY, ambientCapacity, ambientProblems, complementsOf } from "./ambient";
+import { scheduleArity, scheduleProblem } from "./schedule";
 
 export const DOT = "dot";
 
@@ -125,7 +126,7 @@ export function colourSetDomain(cs: ColourSetDecl, sets: Map<string, Value[]>, e
     case "dot":
       return [DOT];
     case "enum":
-      return [...(cs.values ?? [])];
+      return noDuplicates([...(cs.values ?? [])]);
     case "bool":
       return [false, true];
     case "string":
@@ -302,6 +303,82 @@ function callProblems(e: Expr, functions: ReadonlyMap<string, UserFunction>, dec
   return [...new Set(out)];
 }
 
+/**
+ * Static check of a scheduled transition's rate: FixedTimedFiring_Single(t),
+ * FixedTimedFiring_Periodic(begin, repetition, end) or, for kind "scheduled", "begin, repetition,
+ * end". The number of values is always checked; the values themselves when they evaluate without
+ * the simulation's own constants (_SimStart, _SimEnd), which the simulator checks at run time.
+ */
+function scheduleCheck(e: Expr, declaredScheduled: boolean, env: EvalEnv): { severity: "error" | "warning"; message: string } | null {
+  let items: Expr[];
+  let form: "single" | "periodic" | "text";
+  if (e.k === "call" && (e.name === "FixedTimedFiring_Single" || e.name === "FixedTimedFiring_Periodic")) {
+    items = e.args;
+    form = e.name === "FixedTimedFiring_Single" ? "single" : "periodic";
+  } else if (declaredScheduled && !(e.k === "call" && /^(ImmediateFiring|TimedFiring)$/.test(e.name))) {
+    items = e.k === "tuple" ? e.items : [e];
+    form = "text";
+  } else return null;
+  const [lo, hi] = scheduleArity(form);
+  if (items.length < lo || items.length > hi) {
+    const want = form === "single" ? "one time" : form === "periodic" ? "begin, repetition and end" : 'a time or "begin, repetition, end"';
+    return { severity: "error", message: `takes ${want}, not ${items.length} value${items.length === 1 ? "" : "s"}` };
+  }
+  const values: number[] = [];
+  for (const x of items) {
+    let v: Value;
+    try {
+      v = evaluate(x, env);
+    } catch {
+      return null; // depends on simulation constants or is reported elsewhere
+    }
+    if (typeof v !== "number") return { severity: "error", message: `${showValue(v)} is not a number` };
+    values.push(v);
+  }
+  const bad = scheduleProblem(values);
+  if (bad) return { severity: "error", message: bad };
+  if (values[0] < 0 && (values.length === 1 || (values.length === 3 && values[2] < 0)))
+    return { severity: "warning", message: "every firing time lies before the simulation starts at 0, so it never fires" };
+  return null;
+}
+
+/**
+ * Duplicate and clashing declarations: a value listed twice in one enumeration or string colour
+ * set (also reported by colourSetDomain), an enumeration value with the name of a constant or of a
+ * colour set (the name would mean two things in an expression), and constants or variables
+ * declared twice (the second one would be silently ignored).
+ */
+export function declarationProblems(net: Net): Problem[] {
+  const out: Problem[] = [];
+  const d = net.declarations;
+  const twice = (names: string[], what: string) => {
+    const seen = new Set<string>();
+    const reported = new Set<string>();
+    for (const n of names) {
+      if (seen.has(n) && !reported.has(n)) {
+        out.push({ severity: "error", message: `${what} ${n} is declared twice` });
+        reported.add(n);
+      }
+      seen.add(n);
+    }
+  };
+  twice(d.constants.map((c) => c.name), "Constant");
+  twice(d.variables.map((v) => v.name), "Variable");
+  if (!isColoured(net.netClass)) return out;
+  const constNames = new Set(d.constants.map((c) => c.name));
+  const setNames = new Set(d.colourSets.map((c) => c.name));
+  const varNames = new Set(d.variables.map((v) => v.name));
+  for (const cs of d.colourSets) {
+    if (cs.type !== "enum") continue;
+    for (const v of new Set(cs.values ?? [])) {
+      if (constNames.has(v)) out.push({ severity: "error", message: `Colour set ${cs.name}: the value ${v} has the name of a constant` });
+      if (setNames.has(v)) out.push({ severity: "error", message: `Colour set ${cs.name}: the value ${v} has the name of a colour set` });
+      if (varNames.has(v)) out.push({ severity: "error", message: `Colour set ${cs.name}: the value ${v} has the name of a variable` });
+    }
+  }
+  return out;
+}
+
 export function compile(fullNet: Net): CompiledNet {
   // Coarse nodes only structure the drawing into subnets; they take no part in firing.
   const coarse = new Set([...fullNet.places, ...fullNet.transitions].filter((n) => n.coarse).map((n) => n.id));
@@ -365,6 +442,8 @@ export function compile(fullNet: Net): CompiledNet {
     },
     functions,
   };
+
+  problems.push(...declarationProblems(net));
 
   if (coloured) {
     // Enumeration and string values name themselves; register them first so predicates can use them.
@@ -541,6 +620,8 @@ export function compile(fullNet: Net): CompiledNet {
       if (!e) continue;
       for (const m of callProblems(e, functions, declaredFunctions))
         problems.push({ severity: /^unknown/.test(m) ? "warning" : "error", message: `Rate of ${t.name}: ${m}`, elementId: t.id });
+      const sch = scheduleCheck(e, t.kind === "scheduled", baseEnv);
+      if (sch) problems.push({ severity: sch.severity, message: `Schedule of ${t.name}: ${sch.message}`, elementId: t.id });
     }
   } else {
     for (const p of net.places)

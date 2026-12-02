@@ -1,9 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { Net } from "@pns/core";
-import { buildModel, reachabilityGraph, simulate, timedFire, timedInit, traceToCsv, unfold } from "@pns/sim";
+import { Series, buildModel, reachabilityGraph, simulate, timedFire, timedInit, traceToCsv, unfold } from "@pns/sim";
 import { mk, series } from "./helpers";
 
-const observer = (trace: { observers: { name: string; values: number[] }[] }, name: string) => {
+const observer = (trace: { observers: Series[] }, name: string) => {
   const s = trace.observers.find((o) => o.name === name);
   if (!s) throw new Error(`no observer ${name}`);
   return s;

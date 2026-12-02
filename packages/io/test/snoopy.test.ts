@@ -164,9 +164,8 @@ describe("Snoopy round trips", () => {
     expect(exportWarnings).toContain("Snoopy has no place capacities; they were dropped.");
     const expected = shape(net);
     for (const p of expected.places) delete (p as { capacity?: number }).capacity;
-    // A single logical place stays logical only when it has copies; markings "0" read back as "".
+    // A single logical place stays logical (Snoopy's Logic attribute); markings "0" read back as "".
     for (const p of expected.places) {
-      delete (p as { logical?: boolean }).logical;
       if (p.marking === "0") p.marking = "";
       if ((p as { comment?: string }).comment === "") delete (p as { comment?: string }).comment;
     }

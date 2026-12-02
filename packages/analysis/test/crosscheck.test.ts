@@ -19,7 +19,7 @@ function randomNet(rng: MersenneTwister, nP: number, nT: number, density: number
 /** Plain Farkas without intermediate pruning; minimal supports filtered at the end. */
 function naiveInvariants(A: number[][], cols: number): string[] {
   const n = A.length;
-  let rows = A.map((c, i) => ({ c: c.slice(), y: Array.from({ length: n }, (_, k) => (k === i ? 1 : 0)) }));
+  let rows = A.map((c, i) => ({ c: c.slice(), y: Array.from({ length: n }, (_, k): number => (k === i ? 1 : 0)) }));
   const g = (a: number, b: number): number => (b ? g(b, a % b) : Math.abs(a));
   for (let j = 0; j < cols; j++) {
     const next = rows.filter((r) => r.c[j] === 0);

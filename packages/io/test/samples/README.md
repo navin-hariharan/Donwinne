@@ -1,6 +1,6 @@
 # Snoopy sample files
 
-Used by `../snoopy.test.ts`.
+Used by `../snoopy.test.ts` and `../snoopy-interop.test.ts`.
 
 ## Real Snoopy files (redistributed under LGPL-2.1)
 

@@ -3,7 +3,7 @@
 // continuous transitions. In hybrid nets the stochastic hazard is integrated along with the
 // ODEs (dG/dt = a0(x)) and a stochastic transition fires when G reaches an Exp(1) threshold.
 
-import { EvalEnv, evaluate, num } from "@pns/core";
+import { EvalEnv, evaluate, firstFiringIndex, num } from "@pns/core";
 import { SimArc, SimModel, SimTransition, SimulationError } from "./model";
 import { MersenneTwister } from "./prng";
 import { OdeSolverName, Stepper, makeStepper } from "./ode";
@@ -53,11 +53,13 @@ export class Engine {
   private readonly watch: SimTransition[];
   private readonly props: Float64Array;
   private readonly timers: Float64Array;
-  private readonly schedIdx: Int32Array;
+  private readonly schedIdx: Float64Array; // firing index per scheduled transition; may exceed 2^31
   private readonly y: Float64Array;
   private readonly y1: Float64Array;
   private readonly yt: Float64Array;
   private readonly yhi: Float64Array;
+  /** The state at the start of the last accepted ODE step (for locating discrete changes). */
+  private readonly yprev: Float64Array;
   private readonly scratch: Float64Array;
   private readonly contActive: Int32Array;
   private readonly stepper: Stepper | null;
@@ -87,12 +89,13 @@ export class Engine {
     this.watch = [...this.imm, ...this.det].filter(readsCont);
     this.props = new Float64Array(ts.length);
     this.timers = new Float64Array(ts.length);
-    this.schedIdx = new Int32Array(ts.length);
+    this.schedIdx = new Float64Array(ts.length);
     const nY = this.n + 1;
     this.y = new Float64Array(nY);
     this.y1 = new Float64Array(nY);
     this.yt = new Float64Array(nY);
     this.yhi = new Float64Array(nY);
+    this.yprev = new Float64Array(nY);
     this.scratch = new Float64Array(Math.max(1, ...ts.map((t) => t.inputs.length + t.outputs.length)));
     const active: number[] = [];
     for (let s = 0; s < this.n; s++) if (contChanged[s]) active.push(s);
@@ -275,14 +278,42 @@ export class Engine {
     return tm > s.end + 1e-12 * Math.max(1, Math.abs(s.end)) ? Infinity : tm;
   }
 
-  private discreteChanged(): boolean {
+  private discreteChanged(y: Float64Array = this.y): boolean {
     for (const t of this.watch) {
-      const en = this.enabledDiscrete(t, this.y);
+      const en = this.enabledDiscrete(t, y);
       if (t.kind === "immediate") {
-        if (en && this.rate(t, this.y) > 0) return true;
+        if (en && this.rate(t, y) > 0) return true;
       } else if (en === Number.isNaN(this.timers[t.index])) return true;
     }
     return false;
+  }
+
+  /**
+   * A watched immediate or deterministic transition changed (became enabled or disabled) somewhere
+   * in the last ODE step of size h, which went from yprev to the current y. Find the first point
+   * where it has changed by bisection over steps of size s from yprev, set y to the state there and
+   * return s. Without this the change would only be seen at the end of the step, which may be far
+   * past the threshold crossing (adaptive steps grow up to the next output point).
+   */
+  private locateChange(h: number, t0: number): number {
+    const y = this.y, yt = this.yt, yhi = this.yhi, yprev = this.yprev;
+    const stepper = this.stepper!;
+    const a = this.contActive;
+    yhi.set(y);
+    let lo = 0;
+    let hi = h;
+    const tol = 1e-12 * Math.max(1, Math.abs(t0) + h);
+    for (let it = 0; it < 80 && hi - lo > tol; it++) {
+      const s = 0.5 * (lo + hi);
+      stepper.step(yprev, s, yt);
+      for (let i = 0; i < a.length; i++) if (yt[a[i]] < 0) yt[a[i]] = 0;
+      if (this.discreteChanged(yt)) {
+        hi = s;
+        yhi.set(yt);
+      } else lo = s;
+    }
+    y.set(yhi);
+    return hi;
   }
 
   // ---- the run --------------------------------------------------------------
@@ -305,7 +336,8 @@ export class Engine {
     y[G] = 0;
     this.timers.fill(NaN);
     this.schedIdx.fill(0);
-    for (const t of this.sched) while (this.nextSched(t) < 0) this.schedIdx[t.index]++;
+    // Firings scheduled before time 0 are skipped, computed directly rather than one by one.
+    for (const t of this.sched) this.schedIdx[t.index] = firstFiringIndex(t.sched, 0);
     let now = 0;
     let k = 0;
     let steps = 0;
@@ -459,11 +491,26 @@ export class Engine {
           y[G] = 0;
           continue main;
         }
+        const tPrev = now;
+        this.yprev.set(y);
         y.set(y1);
         now = h === left ? tStop : now + h;
+        let hDone = h;
+        // A place driven below zero: end the step where it reaches zero instead of clamping the
+        // overshoot away, which would create mass (the flow's output already received it).
+        if (this.negative()) {
+          const s = this.locateZero(h, tPrev);
+          if (s < h) {
+            now = tPrev + s;
+            hDone = s;
+          }
+        }
         this.clamp();
         if (adaptive) hCur = h * (err > 0 ? Math.min(5, Math.max(0.2, 0.9 * Math.pow(err, -stepper.exponent))) : 5);
         if (this.watch.length && this.discreteChanged()) {
+          // Move back to where the change happened, so the discrete event fires on time.
+          const s = this.locateChange(hDone, tPrev);
+          if (s < hDone) now = tPrev + s;
           this.refreshCont();
           continue main;
         }
@@ -563,6 +610,40 @@ export class Engine {
         if (side === -1) ghi /= 2;
         side = -1;
       }
+    }
+    y.set(yhi);
+    return hi;
+  }
+
+  /** Some continuous place is below zero (by more than rounding). */
+  private negative(y: Float64Array = this.y): boolean {
+    const a = this.contActive;
+    for (let i = 0; i < a.length; i++) {
+      const v = y[a[i]];
+      if (v < 0 && v < -1e-12 * Math.max(1, Math.abs(this.yprev[a[i]]))) return true;
+    }
+    return false;
+  }
+
+  /**
+   * The last ODE step of size h (from yprev to y) drove a continuous place below zero. Find by
+   * bisection the step size s at which the first place reaches zero, set y to the state there
+   * and return s. The remaining overshoot is within rounding, so clamping it changes no mass.
+   */
+  private locateZero(h: number, t0: number): number {
+    const y = this.y, yt = this.yt, yhi = this.yhi, yprev = this.yprev;
+    const stepper = this.stepper!;
+    yhi.set(y);
+    let lo = 0;
+    let hi = h;
+    const tol = 1e-13 * Math.max(1, Math.abs(t0) + h);
+    for (let it = 0; it < 80 && hi - lo > tol; it++) {
+      const s = 0.5 * (lo + hi);
+      stepper.step(yprev, s, yt);
+      if (this.negative(yt)) {
+        hi = s;
+        yhi.set(yt);
+      } else lo = s;
     }
     y.set(yhi);
     return hi;

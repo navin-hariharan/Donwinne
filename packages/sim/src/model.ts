@@ -14,7 +14,9 @@ import {
   identifiers,
   num,
   parse,
+  scheduleProblem,
   timeBase,
+  toSchedule,
 } from "@pns/core";
 import { mapExpr } from "./exprutil";
 import { RateArc, RateContext, RateEnv } from "./rates";
@@ -332,10 +334,12 @@ export function classifyRate(
         return { kind: "deterministic", rate: a[0], schedule: null };
       case "FixedTimedFiring_Single":
         if (!a[0]) throw new SimulationError(`FixedTimedFiring_Single of ${name} needs a time`, id);
+        if (a.length > 1) throw new SimulationError(`FixedTimedFiring_Single of ${name} takes one time, not ${a.length} values`, id);
         return { kind: "scheduled", rate: null, schedule: [a[0]] };
       case "FixedTimedFiring_Periodic":
         if (a.length < 2) throw new SimulationError(`FixedTimedFiring_Periodic of ${name} needs begin, repetition and end`, id);
-        return { kind: "scheduled", rate: null, schedule: a.slice(0, 3) };
+        if (a.length > 3) throw new SimulationError(`FixedTimedFiring_Periodic of ${name} takes begin, repetition and end, not ${a.length} values`, id);
+        return { kind: "scheduled", rate: null, schedule: a };
     }
   }
   switch (declared) {
@@ -348,7 +352,9 @@ export function classifyRate(
       return { kind: declared, rate: e ?? { k: "num", v: 1 }, schedule: null };
     case "scheduled": {
       if (!e) throw new SimulationError(`Scheduled transition ${name} needs a time or "begin, repetition, end"`, id);
-      return { kind: declared, rate: null, schedule: e.k === "tuple" ? e.items.slice(0, 3) : [e] };
+      const items = e.k === "tuple" ? e.items : [e];
+      if (items.length > 3) throw new SimulationError(`Scheduled transition ${name} takes a time or "begin, repetition, end", not ${items.length} values`, id);
+      return { kind: declared, rate: null, schedule: items };
     }
   }
 }
@@ -406,7 +412,9 @@ export function parameterize(model: SimModel, opts: { fuzzyValues?: number[]; st
           throw new SimulationError(`Schedule of ${t.name}: ${(err as Error).message}`, t.id);
         }
       });
-      t.sched = v.length === 1 ? { begin: v[0], rep: 0, end: v[0] } : { begin: v[0], rep: v[1], end: v[2] ?? opts.end };
+      const bad = scheduleProblem(v, opts.end);
+      if (bad) throw new SimulationError(`Schedule of ${t.name}: ${bad}`, t.id);
+      t.sched = toSchedule(v, opts.end);
     }
   }
   const x = new Float64Array(model.slotCount);
