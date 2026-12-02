@@ -257,4 +257,16 @@ describe("release workflow", () => {
   it("uploads the update metadata installed copies need", () => {
     for (const f of ["latest*.yml", "*.blockmap", "*.zip"]) expect(wf).toContain(`apps/desktop/release/${f}`);
   });
+
+  it("releases on every push, with a version picked by scripts/release-version.mjs", () => {
+    expect(wf).toMatch(/on:\r?\n\s+push:\r?\n\s+branches: \["\*\*"\]/);
+    expect(wf).toContain("node scripts/release-version.mjs next");
+    // Reserves the tag before building, and the test and build jobs stamp the version in first.
+    expect(wf).toContain('git push origin "$GITHUB_SHA:refs/tags/$tag"');
+    expect(wf.match(/node scripts\/release-version\.mjs set "\$\{\{ needs\.version\.outputs\.version \}\}"/g)).toHaveLength(2);
+    expect(wf).toContain("tag_name: ${{ needs.version.outputs.tag }}");
+    expect(wf).toContain("prerelease: ${{ needs.version.outputs.prerelease == 'true' }}");
+    // A failed run gives its version back.
+    expect(wf).toMatch(/if: always\(\) && needs\.version\.result == 'success' && needs\.release\.result != 'success'/);
+  });
 });

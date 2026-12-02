@@ -16,7 +16,7 @@
   <img alt="React 18" src="https://img.shields.io/badge/React-18-149eca?logo=react&logoColor=white">
   <img alt="Electron" src="https://img.shields.io/badge/Electron-desktop-47848f?logo=electron&logoColor=white">
   <img alt="Installable web app" src="https://img.shields.io/badge/PWA-works%20offline-5a0fc8">
-  <img alt="Version" src="https://img.shields.io/badge/version-0.4.3-2563eb">
+  <img alt="Version" src="https://img.shields.io/github/v/release/navin-hariharan/donwinne?label=version&color=2563eb">
   <img alt="Tests" src="https://img.shields.io/badge/tests-821%20passing-2da44e">
 </p>
 
@@ -545,12 +545,24 @@ Build each on its own OS. Signing, notarisation and other details are in
 ### Releases
 
 [`.github/workflows/desktop-release.yml`](.github/workflows/desktop-release.yml) builds all three on
-GitHub and publishes them as a release. On every push to `main` it reads the version from the
-`package.json` files; if there is no tag `v<version>` yet, it runs the type check and the tests,
-builds the installers on Linux, Windows and macOS, and creates the release `v<version>` with them.
-So to release, raise the version (in every `package.json` and in
-`packages/editor/src/version.ts`; a test checks they agree) and push. Signing is optional: add the
-secrets listed at the top of the workflow to sign and notarise.
+GitHub and publishes them as a release on every push. Each run picks a new version, runs the type
+check and the tests, builds the installers on Linux, Windows and macOS, and creates the release with
+them. Versions follow [semantic versioning](https://semver.org) and are worked out by
+[`scripts/release-version.mjs`](scripts/release-version.mjs):
+
+| Push or run | Version | Release |
+| --- | --- | --- |
+| Push to `main` | The newest tag raised by a patch: `v0.4.3` → `v0.4.4` → `v0.4.5` | Latest release; installed apps update to it |
+| Push to any other branch | The next version, the branch and the run number: `v0.4.4-my-branch.57` | Pre-release; installed apps ignore it |
+| **Run workflow** on the Actions tab, with *minor* or *major* | `v0.4.5` → `v0.5.0`, or → `v1.0.0` | Latest release |
+| A version set by hand in the `package.json` files, newer than every tag | That version, for example `v1.0.0`; the next pushes count on from it | Latest release |
+
+Nothing needs to be bumped or committed by hand. The workflow writes the version into every
+`package.json` and `packages/editor/src/version.ts` for the build only, and the tag records it. The tag
+is reserved before the build starts, so pushes made at the same time get different versions; if the
+tests or a build fail, the tag is removed again and the next push uses that version. A commit
+message with `[skip ci]` makes no release. Signing is optional: add the secrets listed at the top of
+the workflow to sign and notarise.
 
 Installed desktop apps (0.4.2 and newer) update themselves from these releases. Like Discord, they
 download a new version in the background and install it when you restart, with a **Restart Now**
@@ -625,7 +637,7 @@ The full list, with touch gestures, is in [docs/editor.md#keyboard-shortcuts](do
 ## Testing
 
 ```sh
-pnpm test          # 1616 tests in 60 files
+pnpm test          # 1627 tests in 61 files
 pnpm typecheck     # sources, tests and the desktop app
 pnpm test:deploy   # builds the web and desktop apps and checks them in a browser and in Electron
 pnpm bench         # state-space benchmarks

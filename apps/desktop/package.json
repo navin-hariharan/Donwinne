@@ -48,6 +48,7 @@
       }
     ],
     "npmRebuild": false,
+    "detectUpdateChannel": false,
     "fileAssociations": [
       {
         "ext": "pns.json",

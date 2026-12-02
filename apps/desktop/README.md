@@ -56,8 +56,11 @@ Where to build each OS's installers:
   installed. Use `CSC_LINK`/`CSC_KEY_PASSWORD` for code signing.
 
 On GitHub, the **Desktop release** workflow (`.github/workflows/desktop-release.yml`) does all three
-whenever the version changes and attaches the installers to a release `v<version>`. Signing secrets
-are optional; without them the installers are unsigned.
+on every push and attaches the installers to a new release: the next patch version on `main`
+(`v0.4.4`, `v0.4.5`, …) and a pre-release such as `v0.4.5-my-branch.57` on other branches. The version
+is worked out from the existing tags (`scripts/release-version.mjs`, described in the main README)
+and written into the package files for the build only. Signing secrets are optional; without them
+the installers are unsigned.
 
 ## Updates
 
@@ -78,6 +81,9 @@ release yet) stay silent. If an update fails after it was found, the banner link
   to install. **macOS** can only install updates into a signed app; unsigned builds get the banner
   link to the releases page instead.
 - Updates are off when the app runs from source, in `--screenshot` mode, or with `PNS_DISABLE_UPDATES=1`.
+- Pre-releases (built from branches other than `main`) are never offered as updates. `detectUpdateChannel`
+  is off, so their builds still write `latest*.yml`; an installed pre-release updates to the next
+  regular release.
 - Copies older than 0.4.2 have no updater: they need one manual install of 0.4.2 or newer.
 
 The app icon is `resources/icon.png` (1024×1024, the Donwinne logo); electron-builder derives the

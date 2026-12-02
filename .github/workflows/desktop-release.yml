@@ -1,14 +1,20 @@
-# Desktop release: builds the Windows, macOS and Linux installers and publishes them as a GitHub
-# release whenever the app's version changes.
+# Desktop release: on every push, tests the code, builds the Windows, macOS and Linux installers
+# and publishes them as a GitHub release with a new version number.
 #
-# The version is the "version" in apps/desktop/package.json (kept equal to every other
-# package.json; a test checks it). On each push to main the workflow looks for a tag v<version>.
-# If there is none, the version is new: it runs the tests, builds the installers on each OS and
-# creates the release v<version> with them. If the tag already exists, nothing is built.
-#
-# To release: bump the version (for example 0.4.0 -> 0.5.0) in the package.json files and in
-# packages/editor/src/version.ts, and push to main. "Run workflow" on the Actions tab does the same
-# check by hand.
+# Versions (semantic versioning, MAJOR.MINOR.PATCH, worked out by scripts/release-version.mjs):
+#   - A push to the default branch (main) releases the next patch version: v0.4.3 -> v0.4.4 -> v0.4.5.
+#     The newest tag vX.Y.Z is the last released version. This release becomes the latest one, and
+#     installed apps update to it.
+#   - A push to any other branch publishes a pre-release of the next version, named after the branch
+#     and the run number, for example v0.4.5-my-branch.57. Installed apps do not update to pre-releases.
+#   - For a minor or major step, use "Run workflow" on the Actions tab and pick minor (v0.4.5 -> v0.5.0)
+#     or major (v0.4.5 -> v1.0.0). A version set by hand in the package.json files that is newer than
+#     every tag is also used as it is (set 1.0.0 and push: the release is v1.0.0).
+#   - The version is written into every package.json and packages/editor/src/version.ts during the
+#     build only; nothing is committed back. The tag is the record of the version.
+#   - The tag is reserved before the build, so pushes made at the same time get different versions.
+#     If the tests, a build or the upload fail, the tag (and any half-made release) is removed again.
+#   - A commit message containing [skip ci] skips the workflow, and so the release.
 #
 # Code signing is optional. Without these secrets the installers are built unsigned:
 #   macOS:   MAC_CSC_LINK, MAC_CSC_KEY_PASSWORD (Developer ID certificate, base64 .p12),
@@ -18,51 +24,62 @@ name: Desktop release
 
 on:
   push:
-    branches: [main]
+    branches: ["**"]
   workflow_dispatch:
+    inputs:
+      bump:
+        description: Which part of the version to raise
+        type: choice
+        options: [patch, minor, major]
+        default: patch
 
 permissions:
   contents: read
 
-concurrency:
-  group: desktop-release
-  cancel-in-progress: false
-
 jobs:
   version:
-    name: Check the version
+    name: Pick the version
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     outputs:
-      version: ${{ steps.check.outputs.version }}
-      release: ${{ steps.check.outputs.release }}
+      version: ${{ steps.next.outputs.version }}
+      tag: ${{ steps.next.outputs.tag }}
+      prerelease: ${{ steps.next.outputs.prerelease }}
     steps:
       - uses: actions/checkout@v4
-      - id: check
-        name: Is there a release for this version?
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - id: next
+        name: Work out the next version and reserve its tag
+        env:
+          BUMP: ${{ inputs.bump || 'patch' }}
+          BRANCH: ${{ github.ref_name }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           set -euo pipefail
-          version=$(node -p "require('./apps/desktop/package.json').version")
-          # Every package.json carries the same version.
-          for f in package.json apps/web/package.json packages/*/package.json; do
-            v=$(node -p "require('./$f').version")
-            if [ "$v" != "$version" ]; then
-              echo "::error file=$f::version $v differs from apps/desktop/package.json ($version)"
-              exit 1
+          for attempt in 1 2 3 4 5; do
+            tags=$(git ls-remote --tags --refs origin 'refs/tags/v*' | sed 's|.*refs/tags/||' | tr '\n' ' ')
+            out=$(node scripts/release-version.mjs next --tags "$tags" --bump "$BUMP" \
+              --branch "$BRANCH" --default-branch "$DEFAULT_BRANCH" --run "$GITHUB_RUN_NUMBER")
+            tag=$(sed -n 's/^tag=//p' <<< "$out")
+            # Pushing the tag first claims the version: a second run that picked the same one is refused
+            # here, reads the tags again and takes the next.
+            if git push origin "$GITHUB_SHA:refs/tags/$tag"; then
+              echo "$out" >> "$GITHUB_OUTPUT"
+              echo "Releasing **$tag** from \`$BRANCH\`." >> "$GITHUB_STEP_SUMMARY"
+              exit 0
             fi
+            echo "$tag was taken meanwhile; trying again ($attempt)."
+            sleep $((attempt * 3))
           done
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-          if git ls-remote --exit-code --tags origin "refs/tags/v$version" > /dev/null; then
-            echo "release=false" >> "$GITHUB_OUTPUT"
-            echo "v$version is already released; nothing to do." >> "$GITHUB_STEP_SUMMARY"
-          else
-            echo "release=true" >> "$GITHUB_OUTPUT"
-            echo "New version $version: building the desktop installers." >> "$GITHUB_STEP_SUMMARY"
-          fi
+          echo "::error::could not reserve a release tag"
+          exit 1
 
   test:
     name: Test
     needs: version
-    if: needs.version.outputs.release == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -72,13 +89,14 @@ jobs:
           node-version: 22
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      - name: Set the version
+        run: node scripts/release-version.mjs set "${{ needs.version.outputs.version }}"
       - run: pnpm typecheck
       - run: pnpm test
 
   build:
     name: Build (${{ matrix.name }})
     needs: [version, test]
-    if: needs.version.outputs.release == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -101,6 +119,8 @@ jobs:
           node-version: 22
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      - name: Set the version
+        run: node scripts/release-version.mjs set "${{ needs.version.outputs.version }}"
       - name: Build the web app
         run: pnpm build
       - name: Build the installers
@@ -137,7 +157,6 @@ jobs:
   release:
     name: Publish the release
     needs: [version, build]
-    if: needs.version.outputs.release == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -149,14 +168,41 @@ jobs:
           merge-multiple: true
       - name: List the installers
         run: ls -l installers
+      - id: latest
+        name: Is this the newest version?
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.version.outputs.tag }}
+          PRERELEASE: ${{ needs.version.outputs.prerelease }}
+        run: |
+          set -euo pipefail
+          # The tag must still be this run's (it can be gone after a cancelled run, or taken by another
+          # push if only the failed jobs were run again; then run all jobs again for a new version).
+          sha=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" --jq .object.sha 2> /dev/null || true)
+          if [ -n "$sha" ] && [ "$sha" != "$GITHUB_SHA" ]; then
+            echo "::error::$TAG now belongs to another commit; use Re-run all jobs for a new version"
+            exit 1
+          fi
+          # Runs can finish out of order: only mark this release as the latest one (the one installed
+          # apps update to) if no newer version was released meanwhile.
+          current=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name 2> /dev/null || true)
+          if [ "$PRERELEASE" = "true" ]; then
+            echo "make_latest=false" >> "$GITHUB_OUTPUT"
+          elif [ -z "$current" ] || [ "$(printf '%s\n%s\n' "$current" "$TAG" | sort -V | tail -n 1)" = "$TAG" ]; then
+            echo "make_latest=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "make_latest=false" >> "$GITHUB_OUTPUT"
+          fi
       - uses: softprops/action-gh-release@v2
         with:
-          tag_name: v${{ needs.version.outputs.version }}
+          tag_name: ${{ needs.version.outputs.tag }}
           target_commitish: ${{ github.sha }}
           name: Donwinne ${{ needs.version.outputs.version }}
+          prerelease: ${{ needs.version.outputs.prerelease == 'true' }}
+          make_latest: ${{ steps.latest.outputs.make_latest }}
           generate_release_notes: true
           body: |
-            Desktop installers for Donwinne ${{ needs.version.outputs.version }}.
+            Desktop installers for Donwinne ${{ needs.version.outputs.version }}${{ needs.version.outputs.prerelease == 'true' && format(', a pre-release built from the branch `{0}`', github.ref_name) || '' }}.
 
             | System | File |
             | --- | --- |
@@ -168,3 +214,27 @@ jobs:
             Already installed? Donwinne updates itself: it downloads the new version in the background and installs it when you restart (Help > Check for Updates…). The `.yml`, `.blockmap` and macOS `.zip` files are for those updates.
           files: installers/*
           fail_on_unmatched_files: true
+
+  cleanup:
+    name: Free the version
+    needs: [version, test, build, release]
+    # The tag was reserved but nothing was released (tests or a build failed, or the run was
+    # cancelled): remove it, and any half-made release, so the version is used by the next push.
+    if: always() && needs.version.result == 'success' && needs.release.result != 'success'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Remove the tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.version.outputs.tag }}
+        run: |
+          sha=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" --jq .object.sha 2> /dev/null || true)
+          if [ "$sha" != "$GITHUB_SHA" ]; then
+            echo "$TAG is not this run's (any more); leaving it alone."
+            exit 0
+          fi
+          gh release delete "$TAG" --repo "$GITHUB_REPOSITORY" --cleanup-tag --yes 2> /dev/null \
+            || gh api -X DELETE "repos/$GITHUB_REPOSITORY/git/refs/tags/$TAG"
+          echo "Nothing was released; $TAG was removed again." >> "$GITHUB_STEP_SUMMARY"

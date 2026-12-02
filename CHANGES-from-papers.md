@@ -382,3 +382,23 @@ Benchmarks on one development machine: 1,352,078 markings of a token ring in 2.1
 **Tooling.** `pnpm typecheck` now also checks the tests, benchmarks and scripts, and the desktop app. `@types/node` and `playwright` are new development dependencies.
 
 **Checked:** 1616 tests in 60 files pass (821 before), typecheck clean, web and desktop builds OK, `pnpm test:deploy` passes, and the desktop app starts and draws the editor.
+
+## Update 10: a release on every push
+
+**Every push builds and publishes a release.** `.github/workflows/desktop-release.yml` no longer waits for a hand-raised version: each push runs the type check and the tests, builds the Windows, macOS and Linux installers and publishes them as a GitHub release.
+
+**Versions are worked out automatically** by `scripts/release-version.mjs`, with semantic versioning:
+
+- A push to `main` releases the newest tag `vX.Y.Z` raised by a patch (`v0.4.3` → `v0.4.4`). It becomes the latest release, the one installed apps update to.
+- A push to another branch publishes a pre-release of the next version, named after the branch and the run number (`v0.4.4-my-branch.57`). Installed apps never update to pre-releases.
+- **Run workflow** on the Actions tab can raise the minor or the major part instead (`v0.5.0`, `v1.0.0`). A version written by hand in the `package.json` files that is newer than every tag is used as it is.
+- The workflow writes the version into every `package.json` and `packages/editor/src/version.ts` for the build only; nothing is committed back, and the tag is the record.
+- The tag is pushed before the build starts. A run that picked the same version at the same time is refused, reads the tags again and takes the next one, so simultaneous pushes never share a version. If the tests, a build or the upload fail, or the run is cancelled, the tag and any half-made release are removed and the version goes to the next push.
+- A run that finishes after a newer version was released does not take over the "latest" mark.
+- The README version badge shows the newest GitHub release.
+
+**Desktop packaging.** `detectUpdateChannel` is off, so pre-release builds write the usual `latest*.yml` update files and an installed pre-release updates to the next regular release.
+
+**New tests.** `release-version` (10) checks the version rules (patch, minor and major steps, versions set by hand, tags compared as numbers, pre-release and other tags ignored, branch names turned into valid identifiers), the command line, and that setting the version changes only the version in each file. `deploy-config` checks that the workflow runs on every push, reserves the tag, sets the version in the test and build jobs, and frees the version after a failed run.
+
+**Checked:** 1627 tests in 61 files pass (1616 before), typecheck clean; the version step of the workflow was run against a test repository, including two runs at once (they got `v0.4.6` and `v0.4.7`); a Linux build with a pre-release version gives `donwinne-0.4.4-feat-x.7-linux-x86_64.AppImage`, the deb and `latest-linux.yml`.
