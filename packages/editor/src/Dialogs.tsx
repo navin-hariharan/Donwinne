@@ -7,15 +7,14 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Binding, Marking, NET_CLASS_LABELS, NetClass, Point, enabledBindings, fire, initialMarking, markingKey, showBinding, showTokens } from "@pns/core";
 import { cmdOpen, cmdOpenExample, cmdOpenRecent, exportData, svgToPng } from "./fileOps";
 import { EXAMPLES, exampleClass } from "./examples";
-import { EDITIONS, EDITION_HELP, EDITION_LABELS, type Edition, classInEdition } from "./edition";
-import { desktop } from "./platform";
+import { classInEdition } from "./edition";
 import { RGGraph, RGNode, RG_GRAPH_LIMIT, layoutRG } from "./RGGraph";
 import { RG_PICTURE_LIMIT, rgCsv, rgDot, rgSvg } from "./rgExport";
 import { WATERMARK_HEIGHT } from "./watermark";
 import { APP_VERSION } from "./version";
 import { FTIcon, Icon, MOD } from "./Toolbar";
 import { afterPageChange } from "./Canvas";
-import { compiled, enterPage, hasContent, newNet, pagePath, select, setEdition, startSimulation, toast, useStore } from "./store";
+import { compiled, enterPage, newNet, pagePath, select, startSimulation, toast, useStore } from "./store";
 
 function Modal({ title, onClose, children, wide }: { title: string; onClose: () => void; children: React.ReactNode; wide?: boolean }) {
   useEffect(() => {
@@ -48,8 +47,6 @@ const close = () => useStore.setState({ dialog: null });
 export function Dialogs() {
   const dialog = useStore((s) => s.dialog);
   switch (dialog) {
-    case "edition":
-      return <EditionDialog />;
     case "new":
       return <NewNetDialog />;
     case "help":
@@ -327,32 +324,6 @@ function HelpDialog() {
             </tbody>
           </table>
         </div>
-      </div>
-    </Modal>
-  );
-}
-
-/**
- * The first start of the installed app on macOS and Linux, whose installers cannot ask: which edition
- * to use. Closing the dialog keeps the edition of the build. Help > Edition changes it later.
- */
-function EditionDialog() {
-  const current = useStore((s) => s.edition);
-  const choose = (edition: Edition) => {
-    setEdition(edition, { quiet: true });
-    desktop()?.setEdition?.(edition);
-    useStore.setState({ dialog: hasContent(useStore.getState().net) ? null : "new" });
-  };
-  return (
-    <Modal title="Choose an edition" onClose={() => choose(current)}>
-      <p>Which edition of Donwinne do you want? You can change it later under Help &gt; Edition.</p>
-      <div className="edition-choices" data-testid="edition-choices">
-        {EDITIONS.map((e) => (
-          <button key={e} className={e === current ? "primary" : ""} onClick={() => choose(e)}>
-            <b>{EDITION_LABELS[e]}</b>
-            <span>{EDITION_HELP[e]}</span>
-          </button>
-        ))}
       </div>
     </Modal>
   );

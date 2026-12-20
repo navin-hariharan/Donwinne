@@ -13,11 +13,9 @@
 //     (v0.4.3 -> v0.5.0 or v1.0.0).
 //   - A version written by hand in the package.json files that is newer than every tag is used as it
 //     is: set 0.5.0 there and the next release is v0.5.0, then v0.5.1 and so on.
-//   - A push to the experimental branch makes a pre-release of the next version, named after the
-//     branch and the run number: 0.4.4-experimental.57. Pre-releases never count as released
-//     versions; only apps set to the Experimental edition (Help > Edition) update to them.
-//   - The release workflows run only for the default branch and experimental; other branches make
-//     no release.
+//   - Releases are made from the default branch only (the release workflow refuses others). Run on
+//     another branch, the script names a pre-release of the next version after the branch and the
+//     run number (0.4.4-my-branch.57); pre-releases never count as released versions.
 import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -32,14 +30,6 @@ export const VERSION_FILES = [
   ...["analysis", "apn", "core", "editor", "ft", "io", "sim"].map((p) => `packages/${p}/package.json`),
 ];
 const VERSION_TS = "packages/editor/src/version.ts";
-// The desktop build's update channel. electron-builder names the update files after it (latest*.yml or
-// experimental*.yml); with the GitHub provider it does not take the channel from the version itself.
-const DESKTOP_PACKAGE = "apps/desktop/package.json";
-
-/** The update channel of a version: "experimental" for 0.4.5-experimental.3, otherwise "latest". */
-export function channelOf(version) {
-  return /^\d+\.\d+\.\d+-experimental(\.|$)/.test(version) ? "experimental" : "latest";
-}
 
 const RELEASE = /^v?(\d+)\.(\d+)\.(\d+)$/;
 const SEMVER = /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$/;
@@ -95,8 +85,7 @@ export function nextVersion({ current, tags, bump = "patch", branch, defaultBran
   return { version, tag: `v${version}`, prerelease };
 }
 
-/** Writes the version into every package.json and version.ts, and the update channel into the desktop
- * build's publish settings, keeping their formatting. */
+/** Writes the version into every package.json and version.ts, keeping their formatting. */
 export function setVersion(version, root = ROOT) {
   if (!SEMVER.test(version)) throw new Error(`not a version: ${version}`);
   for (const f of VERSION_FILES) {
@@ -111,10 +100,6 @@ export function setVersion(version, root = ROOT) {
   const out = text.replace(/(APP_VERSION = ")[^"]*(")/, `$1${version}$2`);
   if (!out.includes(`APP_VERSION = "${version}"`)) throw new Error(`${VERSION_TS}: no APP_VERSION`);
   writeFileSync(p, out);
-  const d = path.join(root, DESKTOP_PACKAGE);
-  const desktop = readFileSync(d, "utf8");
-  if (!/"channel"\s*:\s*"[^"]*"/.test(desktop)) throw new Error(`${DESKTOP_PACKAGE}: no publish "channel"`);
-  writeFileSync(d, desktop.replace(/("channel"\s*:\s*")[^"]*(")/, `$1${channelOf(version)}$2`));
 }
 
 function args(argv) {

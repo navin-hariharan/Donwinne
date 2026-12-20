@@ -81,23 +81,10 @@ release yet) stay silent. If an update fails after it was found, the banner link
   to install. **macOS** can only install updates into a signed app; unsigned builds get the banner
   link to the releases page instead.
 - Updates are off when the app runs from source, in `--screenshot` mode, or with `PNS_DISABLE_UPDATES=1`.
-- **Editions** (Help > Edition, `src/channel.ts`). In **Production** the updater uses the `latest`
-  channel: it reads `latest*.yml` from the newest regular release, built from `main`. In
-  **Experimental** it uses the `experimental` channel with pre-releases allowed: it reads
-  `experimental*.yml` from the newest `experimental` pre-release. electron-builder names those files
-  after `channel` in the `publish` settings, which `scripts/release-version.mjs set` writes from the
-  version (`experimental` for `0.4.5-experimental.12`, otherwise `latest`); the release workflow
-  uploads both kinds. The edition is kept in `update-settings.json`; the renderer sends it over IPC
-  (`pns:set-edition`), and the native menu is rebuilt to match. Switching edition drops an update of
-  the other edition that was found or downloaded, allows a lower version once (so Experimental 0.4.7
-  can go back to Production 0.4.6), and checks again. Other branches release nothing.
-- **Choosing the edition at install time.** The Windows installer (assisted, not one-click) has an
-  edition page after the folder page (`resources/installer.nsh`, included through `nsis.include`). It
-  writes `production` or `experimental` to `edition.txt` next to the app; on its next start the app
-  takes the answer over once (it remembers the file's time), after which Help > Edition decides.
-  Updates installed by the app skip the page and keep the edition. The macOS dmg and the Linux
-  AppImage and deb have no pages, so the installed app asks once on its first start (`pns:get-edition`
-  answers `ask: true` while no edition was ever chosen). Closing that dialog keeps the edition of the build.
+- Releases are made from `main` only. There is one release for everyone: the Production and
+  Experimental editions (Help > Edition) are a switch inside the same build and get the same updates.
+  The native menus follow the edition, which `src/edition.ts` keeps in `edition.json` in the app's data
+  folder (the page sends it over `pns:set-edition`); a new install starts in Production.
 - Copies older than 0.4.2 have no updater: they need one manual install of 0.4.2 or newer.
 
 The app icon is `resources/icon.png` (1024×1024, the Donwinne logo); electron-builder derives the

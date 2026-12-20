@@ -1,16 +1,12 @@
 # Desktop release: on every push to main, tests the code, builds the Windows, macOS and Linux
-# installers and publishes them as a GitHub release with a new version number. The experimental
-# branch runs the same jobs through experimental-release.yml, which calls this workflow.
+# installers and publishes them as a GitHub release with a new version number. main is the only
+# branch and there is one release for everyone: the Production and Experimental editions (Help >
+# Edition in the app) are a switch inside the same build, not separate builds.
 #
-# Two editions, two update channels (Help > Edition in the app):
-#   - Production: every push to the default branch (main) releases the next patch version:
-#     v0.4.3 -> v0.4.4 -> v0.4.5. The newest tag vX.Y.Z is the last released version. This release
-#     becomes the latest one, and installed apps in the Production edition update to it
-#     (latest.yml, latest-mac.yml, latest-linux.yml).
-#   - Experimental: every push to the experimental branch publishes a pre-release of the next version,
-#     named after the branch and the run number, for example v0.4.6-experimental.57. Installed apps in
-#     the Experimental edition update to the newest of these (experimental*.yml); Production apps never
-#     see them. Experimental builds start in the Experimental edition.
+# Versions (semantic versioning, MAJOR.MINOR.PATCH, worked out by scripts/release-version.mjs):
+#   - Every push to main releases the next patch version: v0.4.3 -> v0.4.4 -> v0.4.5. The newest tag
+#     vX.Y.Z is the last released version. This release becomes the latest one, and installed apps
+#     update to it (latest.yml, latest-mac.yml, latest-linux.yml).
 #   - For a minor or major step, use "Run workflow" on the Actions tab and pick minor (v0.4.5 -> v0.5.0)
 #     or major (v0.4.5 -> v1.0.0). A version set by hand in the package.json files that is newer than
 #     every tag is also used as it is (set 1.0.0 and push: the release is v1.0.0).
@@ -35,13 +31,6 @@ on:
         description: Which part of the version to raise
         type: choice
         options: [patch, minor, major]
-        default: patch
-  # experimental-release.yml runs these jobs for the experimental branch.
-  workflow_call:
-    inputs:
-      bump:
-        description: Which part of the version to raise
-        type: string
         default: patch
 
 permissions:
@@ -70,9 +59,9 @@ jobs:
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           set -euo pipefail
-          # Production releases come from main, experimental builds from the experimental branch.
-          if [ "$BRANCH" != "$DEFAULT_BRANCH" ] && [ "$BRANCH" != experimental ]; then
-            echo "::error::Releases are made from $DEFAULT_BRANCH (production) and experimental only, not from $BRANCH."
+          # One branch, one release: releases are made from the default branch only.
+          if [ "$BRANCH" != "$DEFAULT_BRANCH" ]; then
+            echo "::error::Releases are made from $DEFAULT_BRANCH only, not from $BRANCH."
             exit 1
           fi
           for attempt in 1 2 3 4 5; do
@@ -159,9 +148,8 @@ jobs:
         with:
           name: installers-${{ matrix.name }}
           if-no-files-found: error
-          # latest*.yml (production) or experimental*.yml (experimental builds), the .blockmap files and
-          # the macOS .zip are what installed copies read to update themselves (Help > Check for
-          # Updates…); they must be in the release too.
+          # latest*.yml, the .blockmap files and the macOS .zip are what installed copies read to
+          # update themselves (Help > Check for Updates…); they must be in the release too.
           path: |
             apps/desktop/release/*.exe
             apps/desktop/release/*.dmg
@@ -170,7 +158,6 @@ jobs:
             apps/desktop/release/*.deb
             apps/desktop/release/*.blockmap
             apps/desktop/release/latest*.yml
-            apps/desktop/release/experimental*.yml
 
   release:
     name: Publish the release
@@ -215,12 +202,12 @@ jobs:
         with:
           tag_name: ${{ needs.version.outputs.tag }}
           target_commitish: ${{ github.sha }}
-          name: Donwinne ${{ needs.version.outputs.version }}${{ needs.version.outputs.prerelease == 'true' && ' (experimental)' || '' }}
+          name: Donwinne ${{ needs.version.outputs.version }}
           prerelease: ${{ needs.version.outputs.prerelease == 'true' }}
           make_latest: ${{ steps.latest.outputs.make_latest }}
           generate_release_notes: true
           body: |
-            Desktop installers for Donwinne ${{ needs.version.outputs.version }}${{ needs.version.outputs.prerelease == 'true' && format(', an experimental build from the branch `{0}`. Apps in the Experimental edition (Help > Edition) update to it; Production apps do not', github.ref_name) || '' }}.
+            Desktop installers for Donwinne ${{ needs.version.outputs.version }}${{ needs.version.outputs.prerelease == 'true' && format(', a pre-release built from the branch `{0}`', github.ref_name) || '' }}.
 
             | System | File |
             | --- | --- |

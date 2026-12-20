@@ -34,7 +34,7 @@ import {
 } from "@pns/core";
 import { sameButLayout, snap } from "./geometry";
 import { screenClassFor } from "./responsive";
-import { Edition, classInEdition, defaultEdition, isEdition } from "./edition";
+import { Edition, classInEdition, isEdition } from "./edition";
 import { validateFaultTree } from "@pns/ft";
 import { Step, ambientErrors } from "@pns/apn";
 import { TimedState, timedDelay, timedEnabled, timedFire, timedInit } from "@pns/sim";
@@ -117,7 +117,7 @@ export interface State {
   bindingPicker: { transitionId: string; bindings: Binding[]; x: number; y: number } | null;
   contextMenu: { x: number; y: number; world: Point; targetId: string | null } | null;
   inlineEdit: { id: string; field: InlineField } | null;
-  dialog: null | "edition" | "new" | "help" | "search" | "rg" | "about" | "analysis" | AmbientDialog | "ctl" | "slice" | "framework" | "docs";
+  dialog: null | "new" | "help" | "search" | "rg" | "about" | "analysis" | AmbientDialog | "ctl" | "slice" | "framework" | "docs";
   theme: "light" | "dark" | "system";
   panel: "problems" | "elements" | "simulation" | "plot" | "faultTree";
   bottomOpen: boolean;
@@ -215,7 +215,7 @@ function loadRecent(): RecentFile[] {
 const restored = typeof window !== "undefined" ? loadAutosave() : null;
 const prefs: Prefs = typeof window !== "undefined" ? loadPrefs() : {};
 const smallScreenNow = () => typeof window !== "undefined" && ["phone", "short"].includes(screenClassFor(window.innerWidth, window.innerHeight));
-export const hasContent = (n: Net | undefined) => !!n && (n.places.length + n.transitions.length + (n.faultTree?.nodes.length ?? 0) > 0);
+const hasContent = (n: Net | undefined) => !!n && (n.places.length + n.transitions.length + (n.faultTree?.nodes.length ?? 0) > 0);
 
 export const useStore = create<State>(() => ({
   net: restored?.net ?? emptyNet("pt"),
@@ -260,7 +260,7 @@ export const useStore = create<State>(() => ({
   ftFailed: [],
   pointer: null,
   recentFiles: typeof window !== "undefined" ? loadRecent() : [],
-  edition: isEdition(prefs.edition) ? prefs.edition : defaultEdition(),
+  edition: isEdition(prefs.edition) ? prefs.edition : "production", // a new install starts in Production
 }));
 
 const set = useStore.setState;
@@ -1385,13 +1385,12 @@ function locked(): boolean {
 }
 
 /** Switch between the Production and Experimental editions (Help > Edition). */
-export function setEdition(edition: Edition, opts: { quiet?: boolean } = {}) {
+export function setEdition(edition: Edition) {
   if (get().edition === edition) return;
   const s = get();
   // Leave the token game of a model that becomes read-only.
   if (edition === "production" && s.mode === "simulate" && !classInEdition(s.net.netClass, edition)) stopSimulation();
   set({ edition });
-  if (opts.quiet) return;
   const netClass = get().net.netClass;
   if (edition === "production" && !classInEdition(netClass, edition)) toast(`Production edition. This ${NET_CLASS_LABELS[netClass]} model is read-only here.`);
   else toast(edition === "production" ? "Production edition: Petri nets, and time and rates" : "Experimental edition: every net class and tool");

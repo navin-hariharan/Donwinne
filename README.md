@@ -545,9 +545,7 @@ Build each on its own OS. Signing, notarisation and other details are in
 ### Releases
 
 [`.github/workflows/desktop-release.yml`](.github/workflows/desktop-release.yml) builds all three on
-GitHub and publishes them as a release on every push to `main` or `experimental`
-([`.github/workflows/experimental-release.yml`](.github/workflows/experimental-release.yml) runs the same
-steps for `experimental`). Other branches make no release. Each run picks a new version, runs the type
+GitHub and publishes them as a release on every push to `main`, the only branch. Each run picks a new version, runs the type
 check and the tests, builds the installers on Linux, Windows and macOS, and creates the release with
 them. Versions follow [semantic versioning](https://semver.org) and are worked out by
 [`scripts/release-version.mjs`](scripts/release-version.mjs):
@@ -555,7 +553,6 @@ them. Versions follow [semantic versioning](https://semver.org) and are worked o
 | Push or run | Version | Release |
 | --- | --- | --- |
 | Push to `main` | The newest tag raised by a patch: `v0.4.3` → `v0.4.4` → `v0.4.5` | Latest release; installed apps update to it |
-| Push to `experimental` | The next version, the branch and the run number: `v0.4.4-experimental.57` | Pre-release; only apps set to the Experimental edition update to it |
 | **Run workflow** on the Actions tab, with *minor* or *major* | `v0.4.5` → `v0.5.0`, or → `v1.0.0` | Latest release |
 | A version set by hand in the `package.json` files, newer than every tag | That version, for example `v1.0.0`; the next pushes count on from it | Latest release |
 
@@ -571,15 +568,11 @@ download a new version in the background and install it when you restart, with a
 banner. Under **Help** are **Check for Updates…** and **Install Updates Automatically** (turn it off to
 be asked first). macOS installs updates only into signed builds.
 
-**Help > Edition** switches between two editions. **Production** keeps place/transition, extended,
-coloured, timed, stochastic, continuous and hybrid nets and hides the other groups (coloured with
-rates, fuzzy, ambient, special and reliability); its desktop app updates only from `main` releases.
-**Experimental** shows everything and updates from `experimental` pre-releases. Switching edition
-also switches the update source, and the next update check installs the newest build of that
-edition, even if its version number is lower. Builds from `main` start in Production, builds from
-`experimental` start in Experimental.
-The Windows installer asks which edition to install, and on macOS and Linux the app asks once on its first
-start. In Production, models of a hidden class open read-only, with a button to switch to Experimental. Details are in
+**Help > Edition** switches between two editions of the same build. **Production** keeps
+place/transition, extended, coloured, timed, stochastic, continuous and hybrid nets and hides the
+other groups (coloured with rates, fuzzy, ambient, special and reliability); models of a hidden class
+open read-only, with a button to switch to Experimental. **Experimental** shows everything. Both
+editions get the same releases and updates, and a new install starts in Production. Details are in
 [apps/desktop/README.md](apps/desktop/README.md#updates).
 
 ### Installing the web app
@@ -649,7 +642,7 @@ The full list, with touch gestures, is in [docs/editor.md#keyboard-shortcuts](do
 ## Testing
 
 ```sh
-pnpm test          # 1884 tests in 64 files
+pnpm test          # 1875 tests in 63 files
 pnpm typecheck     # sources, tests and the desktop app
 pnpm test:deploy   # builds the web and desktop apps and checks them in a browser and in Electron
 pnpm bench         # state-space benchmarks

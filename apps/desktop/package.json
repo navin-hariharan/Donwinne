@@ -48,6 +48,7 @@
       }
     ],
     "npmRebuild": false,
+    "detectUpdateChannel": false,
     "fileAssociations": [
       {
         "ext": "pns.json",
@@ -70,8 +71,7 @@
     "nsis": {
       "oneClick": false,
       "perMachine": false,
-      "allowToChangeInstallationDirectory": true,
-      "include": "resources/installer.nsh"
+      "allowToChangeInstallationDirectory": true
     },
     "mac": {
       "target": [
@@ -121,7 +121,6 @@
         "provider": "github",
         "owner": "navin-hariharan",
         "repo": "donwinne",
-        "channel": "latest",
         "releaseType": "release"
       }
     ],

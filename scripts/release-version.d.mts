@@ -12,4 +12,3 @@ export declare function nextVersion(o: {
   run?: number | string;
 }): { version: string; tag: string; prerelease: boolean };
 export declare function setVersion(version: string, root?: string): void;
-export declare function channelOf(version: string): "latest" | "experimental";

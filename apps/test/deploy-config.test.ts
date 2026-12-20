@@ -255,18 +255,12 @@ describe("release workflow", () => {
   });
 
   it("uploads the update metadata installed copies need", () => {
-    for (const f of ["latest*.yml", "experimental*.yml", "*.blockmap", "*.zip"]) expect(wf).toContain(`apps/desktop/release/${f}`);
-    // Experimental builds (versions like 0.4.6-experimental.3) write experimental*.yml, the channel the
-    // Experimental edition follows; production builds write latest*.yml. The GitHub publisher takes the
-    // file name from publish.channel, which release-version.mjs sets; the repository stays on latest.
-    expect(desk.build.publish[0].channel).toBe("latest");
-    expect(wf).toContain("release-version.mjs set");
-    expect(desk.build.generateUpdatesFilesForAllChannels).not.toBe(true);
+    for (const f of ["latest*.yml", "*.blockmap", "*.zip"]) expect(wf).toContain(`apps/desktop/release/${f}`);
   });
 
-  it("releases on every push to main, with a version picked by scripts/release-version.mjs", () => {
+  it("releases on every push to main, the only branch, with a version picked by scripts/release-version.mjs", () => {
     expect(wf).toMatch(/on:\r?\n\s+push:\r?\n\s+branches: \[main\]/);
-    expect(wf).toMatch(/\n {2}workflow_call:/);
+    expect(wf).toContain('if [ "$BRANCH" != "$DEFAULT_BRANCH" ]; then');
     expect(wf).toContain("node scripts/release-version.mjs next");
     // Reserves the tag before building, and the test and build jobs stamp the version in first.
     expect(wf).toContain('git push origin "$GITHUB_SHA:refs/tags/$tag"');
@@ -278,43 +272,20 @@ describe("release workflow", () => {
   });
 });
 
-describe("experimental release workflow", () => {
-  const wf = read(".github/workflows/experimental-release.yml");
-  const main = read(".github/workflows/desktop-release.yml");
-
-  it("runs the release jobs on every push to the experimental branch", () => {
-    expect(wf).toMatch(/on:\r?\n\s+push:\r?\n\s+branches: \[experimental\]/);
-    expect(wf).toContain("uses: ./.github/workflows/desktop-release.yml");
-    expect(wf).toContain("secrets: inherit");
-    expect(wf).toMatch(/permissions:\r?\n\s+contents: write/);
+describe("editions: one build, one release", () => {
+  it("has a single release workflow and update channel for both editions", () => {
+    expect(exists(".github/workflows/experimental-release.yml")).toBe(false);
+    expect(read(".github/workflows/desktop-release.yml")).not.toContain("experimental*.yml");
+    expect(exists("apps/desktop/src/channel.ts")).toBe(false);
+    expect(read("apps/desktop/src/updater.ts")).toContain("autoUpdater.allowPrerelease = false;");
+    expect(read("apps/desktop/src/updater.ts")).not.toContain("autoUpdater.channel");
+    expect(json("apps/desktop/package.json").build.publish[0].channel).toBeUndefined();
   });
 
-  it("makes experimental pre-releases, and releases only from main and experimental", () => {
-    expect(main).toContain(`[ "$BRANCH" != experimental ]`);
-    expect(main).toContain("experimental*.yml");
-  });
-});
-
-describe("choosing the edition at install time", () => {
-  const desk = json("apps/desktop/package.json");
-  const nsh = read("apps/desktop/resources/installer.nsh");
-  const updater = read("apps/desktop/src/updater.ts");
-
-  it("the Windows installer has an edition page and writes the answer next to the app", () => {
-    expect(desk.build.nsis.oneClick).toBe(false); // pages are only shown by the assisted installer
-    expect(desk.build.nsis.include).toBe("resources/installer.nsh");
-    expect(nsh).toContain("!macro customPageAfterChangeDir");
-    expect(nsh).toMatch(/Page custom editionPageShow editionPageLeave/);
-    expect(nsh).toMatch(/\$\{if\} \$\{isUpdated\}\s+Abort/); // updates keep the edition
-    expect(nsh).toContain('FileOpen $0 "$INSTDIR\\edition.txt" w');
-    expect(nsh).toContain("!ifndef BUILD_UNINSTALLER");
-  });
-
-  it("the app takes the installer's answer over once, and asks on a first start without one", () => {
-    expect(updater).toContain('path.join(path.dirname(process.execPath), "edition.txt")');
-    expect(updater).toMatch(/installerChoice === stamp\) return/);
-    expect(updater).toMatch(/editionToAsk\(\): boolean \{\s+return app\.isPackaged && !screenshotMode && settings\.edition === undefined/);
-    expect(read("apps/desktop/src/ipc.ts")).toContain('getEdition: "pns:get-edition"');
-    expect(read("packages/editor/src/App.tsx")).toContain('useStore.setState({ dialog: "edition" })');
+  it("keeps the edition only for the menus, starting in Production", () => {
+    const ed = read("apps/desktop/src/edition.ts");
+    expect(ed).toContain('raw.edition === "experimental" ? "experimental" : "production"');
+    expect(read("apps/desktop/src/main.ts")).toContain("if (setEdition(next)) Menu.setApplicationMenu(buildMenu());");
+    expect(read("packages/editor/src/store.ts")).toContain('isEdition(prefs.edition) ? prefs.edition : "production"');
   });
 });

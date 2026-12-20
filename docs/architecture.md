@@ -419,7 +419,7 @@ Node environment (the editor's tests drive the store and its logic without a bro
 `pnpm typecheck` checks the sources, the tests, the benchmarks and the scripts ([tsconfig.test.json](../tsconfig.test.json))
 and the desktop app.
 
-The full suite has **64 test files and 1884 tests**, and takes under a minute.
+The full suite has **63 test files and 1875 tests**, and takes under a minute.
 
 ### What the tests cover
 
@@ -432,7 +432,7 @@ The full suite has **64 test files and 1884 tests**, and takes under a minute.
 | ft | `analysis` (17), `translate` (11), `fuzz-audit` (9) | Cut sets, probabilities, importance, Monte Carlo of dynamic gates, translation to Petri nets, DNF import, layout |
 | io | `semantic-roundtrip` (360), `analysis-tools` (212), `snoopy-interop` (77), `native` (39), `snoopy` (36), `exporters` (36), `pnml` (31), `audit` (17), `candl` (14), `snoopy-features` (13), `declarations` (12), `fuzz` (5), `ambient` (4) | Every file format and round trip; the reachability graph of every exported net compared with the original (native, PNML, Snoopy, ANDL/CANDL) and independent readers for LoLA, TINA, INA, PROD, Maria, PEP, APNN, SBML and PRISM output; real Snoopy files imported, exported, re-imported and simulated against independent solutions; duplicate colour sets and values in imported files |
 | editor | `docs` (15), `multi` (12), `framework` (11), `survey-cases` (11), `canvas` (9), `audit-store` (8), `differential` (8), `ux` (8), `ambient` (6), `watermark` (6), `edition` (7), `responsive` (5), `editing` (4), `elements` (3), `rgexport` (3), `trail` (3) | The step token game and building blocks in the editor, editing, arc checks, screen classes, the framework pipeline, the docs viewer, the Production and Experimental editions |
-| apps | `deploy-config` (33), `release-version` (11), `editions` (7) | PWA manifest, icons and service worker; nginx caching and security headers; desktop packaging, versions, window security and IPC channels; the release workflow; release versioning (next patch, minor and major versions, versions set by hand, pre-releases from branches, writing the version into the package files); the experimental release workflow; which update each edition installs, checked with electron-updater's own GitHub provider |
+| apps | `deploy-config` (31), `release-version` (10), `editions` (1) | PWA manifest, icons and service worker; nginx caching and security headers; desktop packaging, versions, window security and IPC channels; the release workflow; release versioning (next patch, minor and major versions, versions set by hand, pre-releases from branches, writing the version into the package files); one release workflow and update channel for both editions |
 
 ### Real Snoopy files
 

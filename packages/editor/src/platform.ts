@@ -96,15 +96,9 @@ export interface DesktopBridge {
   /** Answer the update banner. */
   updateAction?(action: UpdateAction): void;
   /**
-   * Tell the shell which edition is chosen (Help > Edition), so its menus match and the updater
-   * follows production releases or experimental builds.
+   * Tell the shell which edition is chosen (Help > Edition), so its native menus match.
    */
   setEdition?(edition: "production" | "experimental"): void;
-  /**
-   * The edition chosen in the installer or under Help > Edition, which the page starts in; `ask` on the
-   * installed app's first start on macOS and Linux, whose installers cannot ask.
-   */
-  getEdition?(): Promise<{ edition: "production" | "experimental"; ask: boolean }>;
 }
 
 declare global {

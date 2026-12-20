@@ -7,7 +7,8 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import type { FileFilter, MenuCommand, OpenedFile } from "../../../packages/editor/src/platform";
 import { IPC, type NativeEditCommand } from "./ipc";
-import { automaticUpdates, checkForUpdates, editionToAsk, handleUpdateAction, initUpdater, setAutomaticUpdates, setUpdateEdition, updateEdition, updateStatus, updatesSupported } from "./updater";
+import { automaticUpdates, checkForUpdates, handleUpdateAction, initUpdater, setAutomaticUpdates, updateStatus, updatesSupported } from "./updater";
+import { edition, setEdition } from "./edition";
 
 const APP_NAME = "Donwinne";
 const MODEL_EXT = ".pns.json";
@@ -428,16 +429,10 @@ function registerIpc(): void {
 
   handle(IPC.updateGet, () => updateStatus());
 
-  // The edition the page starts in: the one chosen in the installer or under Help > Edition, and whether
-  // to ask for it first (the first start on macOS and Linux).
-  handle(IPC.getEdition, () => ({ edition: updateEdition(), ask: editionToAsk() }));
-
-  // Help > Edition in the page: the menus follow it, and so does the updater.
-  listen(IPC.setEdition, (_e, edition: unknown) => {
-    if (edition !== "production" && edition !== "experimental") return;
-    const before = updateEdition();
-    setUpdateEdition(edition);
-    if (before !== edition) Menu.setApplicationMenu(buildMenu());
+  // Help > Edition in the page: the native menus follow it.
+  listen(IPC.setEdition, (_e, next: unknown) => {
+    if (next !== "production" && next !== "experimental") return;
+    if (setEdition(next)) Menu.setApplicationMenu(buildMenu());
   });
 
   listen(IPC.updateAction, (e, action: unknown) => {
@@ -474,7 +469,7 @@ function item(label: string, command: MenuCommand, accelerator?: string): MenuIt
 
 function buildMenu(): Menu {
   // Production shows the Petri net and time-and-rates tools; Experimental everything (Help > Edition).
-  const experimental = updateEdition() === "experimental";
+  const experimental = edition() === "experimental";
   const template: MenuItemConstructorOptions[] = [];
   if (isMac) template.push({ role: "appMenu" });
 

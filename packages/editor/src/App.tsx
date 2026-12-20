@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect } from "react";
 import { Canvas } from "./Canvas";
 import { TopBar, ToolPalette } from "./Toolbar";
 import { PropsSheet } from "./PropsSheet";
@@ -186,26 +186,11 @@ export function App() {
   }, [theme]);
 
   // The desktop shell follows the edition: its menus, and where updates come from.
-  // The installed app starts in the edition chosen in its installer or under Help > Edition, and on its
-  // first start on macOS and Linux asks for one. Until then nothing is sent, so the page's own default
-  // never overrides that choice.
+  // The desktop shell's native menus follow the edition.
   const edition = useStore((s) => s.edition);
-  const dialog = useStore((s) => s.dialog);
-  const [editionKnown, setEditionKnown] = useState(!desktop()?.getEdition);
   useEffect(() => {
-    const get = desktop()?.getEdition;
-    if (!get) return;
-    void get()
-      .then(({ edition: chosen, ask }) => {
-        setEdition(chosen, { quiet: true });
-        if (ask) useStore.setState({ dialog: "edition" });
-      })
-      .catch(() => {})
-      .finally(() => setEditionKnown(true));
-  }, []);
-  useEffect(() => {
-    if (editionKnown && dialog !== "edition") desktop()?.setEdition?.(edition);
-  }, [edition, editionKnown, dialog]);
+    desktop()?.setEdition?.(edition);
+  }, [edition]);
 
   useEffect(() => {
     const title = `${dirty ? "• " : ""}${fileName ?? netName} — Donwinne`;
