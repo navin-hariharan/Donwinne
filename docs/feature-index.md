@@ -1,7 +1,7 @@
 # Every feature, A to Z
 
 One line on every feature of Donwinne: what it does, where to find it and its shortcut, with a link to
-the full description. Ctrl means ⌘ on a Mac. "Analyse > Ambient" means the **Ambient (Konios)** group
+the full description. Ctrl means ⌘ on a Mac. "Analyse > Ambient" means the **Ambient** group
 at the top of the Analyse menu, shown for APNs and T-APNs.
 
 ## Contents
@@ -16,7 +16,7 @@ at the top of the Analyse menu, shown for APNs and T-APNs.
 | [Abstract slicing](slicing.md#abstract-slicing-in-detail) | Slices a net and also merges places joined by neutral transitions; keeps CTL\*-X properties. | Analyse > Slice the net… | |
 | [Add a token / Remove a token](editor.md#editing-in-place) | Changes the initial marking of the selected places by one. | Right-click a place; − and + in the properties panel | + / − |
 | [Align and distribute](editor.md#aligning-and-spacing) | Lines up the selected nodes (left, centre, right, top, middle, bottom) or spaces them evenly. | Selection bar over the canvas; properties panel **Arrange** | |
-| [Ambient Petri nets (APN)](ambient-petri-nets.md) | Konios's coloured nets for ambient systems, with colour-sensitive inhibitor arcs and step semantics. | File > New…, group *Ambient (Konios)* | |
+| [Ambient Petri nets (APN)](ambient-petri-nets.md) | Konios's coloured nets for ambient systems, with colour-sensitive inhibitor arcs and step semantics. | File > New…, group *Ambient* | |
 | [APN properties](ambient-petri-nets.md#properties-of-composite-apns) | Checks the class, the composition structure, boundedness, liveness, reversibility, purity and more. | Analyse > Ambient > APN properties… | |
 | [APNN export](file-formats.md#apnn) | Writes the net for the APNN toolbox. | File > Export as > APNN | |
 | [Arc](net-classes.md#arc-types) | Joins a place and a transition; six types: normal, read, inhibitor, reset, equal, modifier. | Palette > Arc, or drag a node's + handle | A |
@@ -89,7 +89,7 @@ at the top of the Analyse menu, shown for APNs and T-APNs.
 | [Equal arc](net-classes.md#arc-types) | Enables the transition only when the place holds exactly the weight. | Arc type chooser | 5 |
 | [Evolution impact](slicing.md#evolution-when-does-a-change-need-a-new-check) | Says whether a change to the net keeps a verdict or needs a new check. | Analyse > Slice the net… (after editing the net) | |
 | [Examples](getting-started.md#trying-the-examples) | Ready-made models of every main class. | File > Examples | |
-| [Export](file-formats.md) | Snoopy, PNML, ANDL, CANDL, LoLA, TINA, APNN, PRISM, SBML, CSV, DNF, TikZ, SVG and PNG. | File > Export as | |
+| [Export](file-formats.md) | Snoopy, PNML, ANDL, CANDL, LoLA, TINA, INA, PROD, Maria, PEP, MC-Kit, APNN, PRISM, SBML, CSV, DNF, TikZ, SVG and PNG. | File > Export as | |
 | [Extended fault trees](net-classes.md#fault-trees) | Adds repair rates and dynamic gates (priority AND, spare, functional dependency). | File > New… | |
 | [Extended nets](net-classes.md#extended-nets) | P/T nets with read, inhibitor, reset and equal arcs and marking-dependent weights. | File > New… | |
 

@@ -34,7 +34,7 @@ later (Vite 7 requires it) and pnpm 10.
 │   ├── analysis/    structural and behavioural analysis, invariants, CTL, paths, fault tolerance
 │   ├── apn/         Ambient Petri nets (Konios 2015): steps, CRG, blocks, composition, T-APN, equivalence
 │   ├── ft/          fault trees: cut sets, probabilities, importance, Monte Carlo, translation to Petri nets
-│   ├── io/          file formats: native, Snoopy, PNML, ANDL/CANDL, LoLA, TINA, APNN, PRISM, SBML, CSV
+│   ├── io/          file formats: native, Snoopy, PNML, ANDL/CANDL, LoLA, TINA, INA, PROD, Maria, PEP, APNN, PRISM, SBML, CSV
 │   └── editor/      the React user interface and its Zustand store
 ├── apps/
 │   ├── web/         Vite app: the browser build, PWA service worker
@@ -327,7 +327,7 @@ The [web manifest](../apps/web/public/manifest.webmanifest) makes the app instal
 - device permissions are denied: no camera, microphone, location, notifications or USB. Only writing to the
   clipboard is allowed, which Help > Docs uses to copy a link to a section;
 - the native menus: File (including "New APN from Building Blocks…", "Import (Snoopy, PNML, ANDL)…" and an "Export As"
-  submenu), Edit, View, Analyse (with "Model Checking (CTL)…", "Unfold to an Uncoloured Net" and an "Ambient (Konios)"
+  submenu), Edit, View, Analyse (with "Model Checking (CTL)…", "Unfold to an Uncoloured Net" and an "Ambient"
   submenu) and Help. Each item sends a `MenuCommand` to the page.
 
 ### Preload and IPC
@@ -419,7 +419,7 @@ Node environment (the editor's tests drive the store and its logic without a bro
 `pnpm typecheck` checks the sources, the tests, the benchmarks and the scripts ([tsconfig.test.json](../tsconfig.test.json))
 and the desktop app.
 
-The full suite has **61 test files and 1627 tests**, and takes under a minute.
+The full suite has **64 test files and 1884 tests**, and takes under a minute.
 
 ### What the tests cover
 
@@ -430,9 +430,9 @@ The full suite has **61 test files and 1627 tests**, and takes under a minute.
 | analysis | `analysis` (50), `classic` (28), `verification` (23), `slicing` (32), `thesis` (19), `steps` (18), `ctl` (14), `scale` (10), `crosscheck` (3), `evaluation` (3), `limits` (3), `templates-unique` (1) | Incidence matrix, invariants, structural properties, siphons and traps, behaviour, Snoopy samples, cross-checks on random nets; CTL parser and checker, truncated state spaces; templates, paths, fault tolerance, the colour-blind projection; every result of chapter 7 of the thesis; slicing and stubborn sets; state spaces with known sizes up to 352,716 markings (toggles, token rings, dining philosophers) |
 | apn | `oracle` (242), `semantics` (31), `cases` (26), `compose-figures` (25), `theorem1` (24), `compose-properties` (20), `construction` (20), `blocks` (18), `unknown` (3) | APN and T-APN classes and step semantics, the CRG (Def. 5); an independent implementation of the step rules (enabled steps, maximal and multiset steps, conflicts, strict and weak capacity) compared with the library on 40 random APNs and T-APNs; building blocks; Figs 4.7 to 4.12; Sec. 4.3 and 4.4 properties; the construction φ and equivalence; the case studies |
 | ft | `analysis` (17), `translate` (11), `fuzz-audit` (9) | Cut sets, probabilities, importance, Monte Carlo of dynamic gates, translation to Petri nets, DNF import, layout |
-| io | `semantic-roundtrip` (335), `snoopy-interop` (77), `native` (39), `snoopy` (36), `exporters` (35), `pnml` (31), `audit` (17), `candl` (14), `snoopy-features` (13), `declarations` (12), `fuzz` (5), `ambient` (4) | Every file format and round trip; the reachability graph of every exported net compared with the original (native, PNML, Snoopy, ANDL/CANDL) and independent readers for LoLA, TINA, APNN, SBML and PRISM output; real Snoopy files imported, exported, re-imported and simulated against independent solutions; duplicate colour sets and values in imported files |
-| editor | `docs` (15), `multi` (12), `framework` (11), `survey-cases` (11), `canvas` (9), `audit-store` (8), `differential` (8), `ux` (8), `ambient` (6), `watermark` (6), `responsive` (5), `editing` (4), `elements` (3), `rgexport` (3), `trail` (3) | The step token game and building blocks in the editor, editing, arc checks, screen classes, the framework pipeline, the docs viewer |
-| apps | `deploy-config` (29), `release-version` (10) | PWA manifest, icons and service worker; nginx caching and security headers; desktop packaging, versions, window security and IPC channels; the release workflow; release versioning (next patch, minor and major versions, versions set by hand, pre-releases from branches, writing the version into the package files) |
+| io | `semantic-roundtrip` (360), `analysis-tools` (212), `snoopy-interop` (77), `native` (39), `snoopy` (36), `exporters` (36), `pnml` (31), `audit` (17), `candl` (14), `snoopy-features` (13), `declarations` (12), `fuzz` (5), `ambient` (4) | Every file format and round trip; the reachability graph of every exported net compared with the original (native, PNML, Snoopy, ANDL/CANDL) and independent readers for LoLA, TINA, INA, PROD, Maria, PEP, APNN, SBML and PRISM output; real Snoopy files imported, exported, re-imported and simulated against independent solutions; duplicate colour sets and values in imported files |
+| editor | `docs` (15), `multi` (12), `framework` (11), `survey-cases` (11), `canvas` (9), `audit-store` (8), `differential` (8), `ux` (8), `ambient` (6), `watermark` (6), `edition` (7), `responsive` (5), `editing` (4), `elements` (3), `rgexport` (3), `trail` (3) | The step token game and building blocks in the editor, editing, arc checks, screen classes, the framework pipeline, the docs viewer, the Production and Experimental editions |
+| apps | `deploy-config` (33), `release-version` (11), `editions` (7) | PWA manifest, icons and service worker; nginx caching and security headers; desktop packaging, versions, window security and IPC channels; the release workflow; release versioning (next patch, minor and major versions, versions set by hand, pre-releases from branches, writing the version into the package files); the experimental release workflow; which update each edition installs, checked with electron-updater's own GitHub provider |
 
 ### Real Snoopy files
 

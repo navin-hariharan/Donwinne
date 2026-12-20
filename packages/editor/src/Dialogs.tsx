@@ -6,14 +6,16 @@ import { DocsDialog } from "./docs/DocsDialog";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Binding, Marking, NET_CLASS_LABELS, NetClass, Point, enabledBindings, fire, initialMarking, markingKey, showBinding, showTokens } from "@pns/core";
 import { cmdOpen, cmdOpenExample, cmdOpenRecent, exportData, svgToPng } from "./fileOps";
-import { EXAMPLES } from "./examples";
+import { EXAMPLES, exampleClass } from "./examples";
+import { EDITIONS, EDITION_HELP, EDITION_LABELS, type Edition, classInEdition } from "./edition";
+import { desktop } from "./platform";
 import { RGGraph, RGNode, RG_GRAPH_LIMIT, layoutRG } from "./RGGraph";
 import { RG_PICTURE_LIMIT, rgCsv, rgDot, rgSvg } from "./rgExport";
 import { WATERMARK_HEIGHT } from "./watermark";
 import { APP_VERSION } from "./version";
 import { FTIcon, Icon, MOD } from "./Toolbar";
 import { afterPageChange } from "./Canvas";
-import { compiled, enterPage, newNet, pagePath, select, startSimulation, toast, useStore } from "./store";
+import { compiled, enterPage, hasContent, newNet, pagePath, select, setEdition, startSimulation, toast, useStore } from "./store";
 
 function Modal({ title, onClose, children, wide }: { title: string; onClose: () => void; children: React.ReactNode; wide?: boolean }) {
   useEffect(() => {
@@ -46,6 +48,8 @@ const close = () => useStore.setState({ dialog: null });
 export function Dialogs() {
   const dialog = useStore((s) => s.dialog);
   switch (dialog) {
+    case "edition":
+      return <EditionDialog />;
     case "new":
       return <NewNetDialog />;
     case "help":
@@ -106,7 +110,7 @@ const CLASS_HELP: Record<NetClass, string> = {
   freestyle: "Draw anything: no rules, no simulation. Good for sketches.",
   faultTree: "Events and logic gates. Cut sets, probabilities, importance.",
   extendedFaultTree: "Adds repair and dynamic gates (priority AND, spare, dependency).",
-  apn: "Konios's Ambient Petri nets: coloured tokens as users, colour-sensitive inhibitor arcs and step semantics.",
+  apn: "Ambient Petri nets: coloured tokens as users, colour-sensitive inhibitor arcs and step semantics.",
   tapn: "Transformed Ambient Petri nets: APNs constructed for verification, with the extra control colour.",
 };
 
@@ -115,7 +119,7 @@ const GROUPS: { title: string; classes: NetClass[] }[] = [
   { title: "Time and rates", classes: ["timed", "stochastic", "continuous", "hybrid"] },
   { title: "Coloured with rates", classes: ["colouredStochastic", "colouredContinuous", "colouredHybrid"] },
   { title: "Fuzzy", classes: ["fuzzyStochastic", "fuzzyContinuous", "fuzzyHybrid", "colouredFuzzyStochastic", "colouredFuzzyContinuous", "colouredFuzzyHybrid"] },
-  { title: "Ambient (Konios)", classes: ["apn", "tapn"] },
+  { title: "Ambient", classes: ["apn", "tapn"] },
   { title: "Special", classes: ["modulo", "music", "freestyle"] },
   { title: "Reliability", classes: ["faultTree", "extendedFaultTree"] },
 ];
@@ -146,6 +150,9 @@ function NewNetDialog() {
   const hasContent = useStore((s) => s.net.places.length + s.net.transitions.length + (s.net.faultTree?.nodes.length ?? 0) > 0);
   const recent = useStore((s) => s.recentFiles);
   const [showExamples, setShowExamples] = useState(false);
+  const edition = useStore((s) => s.edition);
+  const groups = GROUPS.map((g) => ({ ...g, classes: g.classes.filter((c) => classInEdition(c, edition)) })).filter((g) => g.classes.length > 0);
+  const examples = EXAMPLES.filter((ex) => classInEdition(exampleClass(ex), edition));
   const choose = (c: NetClass) => {
     if (dirty && hasContent && !window.confirm("Discard unsaved changes?")) return;
     newNet(c);
@@ -190,7 +197,7 @@ function NewNetDialog() {
       </div>
       {showExamples && (
         <div className="gallery-row start-examples">
-          {EXAMPLES.map((ex) => (
+          {examples.map((ex) => (
             <button key={ex.title} className="class-card compact" onClick={leaveThen(() => cmdOpenExample(ex.net))}>
               <strong>{ex.title}</strong>
               <span>Example</span>
@@ -199,7 +206,7 @@ function NewNetDialog() {
         </div>
       )}
       <div className="gallery">
-        {GROUPS.map((g) => (
+        {groups.map((g) => (
           <section key={g.title}>
             <h3>{g.title}</h3>
             <div className="gallery-row">
@@ -213,15 +220,17 @@ function NewNetDialog() {
             </div>
           </section>
         ))}
-        <section>
-          <h3>Or start from</h3>
-          <div className="gallery-row">
-            <button className="class-card compact" onClick={() => useStore.setState({ dialog: "blocks", seenWelcome: true })} data-testid="new-from-blocks">
-              <strong>Ambient building blocks…</strong>
-              <span>An APN from a root net or step net</span>
-            </button>
-          </div>
-        </section>
+        {edition === "experimental" && (
+          <section>
+            <h3>Or start from</h3>
+            <div className="gallery-row">
+              <button className="class-card compact" onClick={() => useStore.setState({ dialog: "blocks", seenWelcome: true })} data-testid="new-from-blocks">
+                <strong>Ambient building blocks…</strong>
+                <span>An APN from a root net or step net</span>
+              </button>
+            </div>
+          </section>
+        )}
       </div>
     </Modal>
   );
@@ -318,6 +327,32 @@ function HelpDialog() {
             </tbody>
           </table>
         </div>
+      </div>
+    </Modal>
+  );
+}
+
+/**
+ * The first start of the installed app on macOS and Linux, whose installers cannot ask: which edition
+ * to use. Closing the dialog keeps the edition of the build. Help > Edition changes it later.
+ */
+function EditionDialog() {
+  const current = useStore((s) => s.edition);
+  const choose = (edition: Edition) => {
+    setEdition(edition, { quiet: true });
+    desktop()?.setEdition?.(edition);
+    useStore.setState({ dialog: hasContent(useStore.getState().net) ? null : "new" });
+  };
+  return (
+    <Modal title="Choose an edition" onClose={() => choose(current)}>
+      <p>Which edition of Donwinne do you want? You can change it later under Help &gt; Edition.</p>
+      <div className="edition-choices" data-testid="edition-choices">
+        {EDITIONS.map((e) => (
+          <button key={e} className={e === current ? "primary" : ""} onClick={() => choose(e)}>
+            <b>{EDITION_LABELS[e]}</b>
+            <span>{EDITION_HELP[e]}</span>
+          </button>
+        ))}
       </div>
     </Modal>
   );

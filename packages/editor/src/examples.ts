@@ -1,12 +1,13 @@
-import { Net } from "@pns/core";
+import { Net, NetClass } from "@pns/core";
 import { ambientConferenceRoom, ambientGarage, fig410, fig411, fig49 } from "@pns/apn";
 import { casasApartment, insuranceClaim } from "./examples-survey";
 
 /** An example whose net is built on first use, by the APN composition operators of @pns/apn. */
-function built(title: string, make: () => Net, comment: string): { title: string; net: Net } {
+function built(title: string, make: () => Net, comment: string, netClass: NetClass = "apn"): Example {
   let net: Net | undefined;
   return {
     title,
+    netClass,
     get net() {
       net ??= { ...make(), comment };
       return net;
@@ -15,7 +16,18 @@ function built(title: string, make: () => Net, comment: string): { title: string
 }
 
 /** Small nets offered under File > Examples. */
-export const EXAMPLES: { title: string; net: Net }[] = [
+/** An example net. `netClass` names the class of a net that is built on first use. */
+export interface Example {
+  title: string;
+  netClass?: NetClass;
+  net: Net;
+}
+
+export function exampleClass(ex: Example): NetClass {
+  return ex.netClass ?? ex.net.netClass;
+}
+
+export const EXAMPLES: Example[] = [
   {
     title: "Producer and consumer (place/transition)",
     net: {

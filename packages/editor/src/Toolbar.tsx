@@ -2,7 +2,8 @@ import React, { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { ArcKind, FTNodeType, NET_CLASS_LABELS, NetClass, arcKindsFor, isAmbient, isColoured, isFaultTree, timeBase } from "@pns/core";
 import { EXPORT_FORMATS, cmdTransform, cmdUnfold, exportProblem, cmdExport, cmdImport, cmdOpen, cmdOpenExample, cmdPrint, cmdSave } from "./fileOps";
-import { EXAMPLES } from "./examples";
+import { EXAMPLES, exampleClass } from "./examples";
+import { EDITIONS, EDITION_HELP, EDITION_LABELS, classInEdition } from "./edition";
 import { TOOL_MIME, placeTool, zoomBy, zoomToSelection } from "./Canvas";
 import { autoLayout } from "./layout";
 import {
@@ -18,6 +19,7 @@ import {
   requestFit,
   selectAll,
   selectKind,
+  setEdition,
   setNetClass,
   setTool,
   simGoto,
@@ -332,7 +334,7 @@ const SWITCHABLE: [string, NetClass[]][] = [
   ["Time and rates", ["timed", "stochastic", "continuous", "hybrid"]],
   ["Coloured with rates", ["colouredStochastic", "colouredContinuous", "colouredHybrid"]],
   ["Fuzzy", ["fuzzyStochastic", "fuzzyContinuous", "fuzzyHybrid", "colouredFuzzyStochastic", "colouredFuzzyContinuous", "colouredFuzzyHybrid"]],
-  ["Ambient (Konios)", ["apn", "tapn"]],
+  ["Ambient", ["apn", "tapn"]],
   ["Other", ["modulo", "music", "freestyle"]],
 ];
 
@@ -380,9 +382,12 @@ function NetName() {
 function NetClassItems({ close }: { close: () => void }) {
   const netClass = useStore((s) => s.net.netClass);
   const mode = useStore((s) => s.mode);
+  const edition = useStore((s) => s.edition);
+  // The current class stays listed even when the edition hides its group, so the menu shows what is open.
+  const groups = SWITCHABLE.map(([heading, group]) => [heading, group.filter((c) => c === netClass || classInEdition(c, edition))] as const).filter(([, g]) => g.length > 0);
   return (
     <>
-      {SWITCHABLE.map(([heading, group]) => (
+      {groups.map(([heading, group]) => (
         <div key={heading} className="menu-group">
           <div className="menu-heading">{heading}</div>
           {group.map((c) => (
@@ -416,10 +421,11 @@ function ClassBadge() {
 
 function FileItems({ close }: { close: () => void }) {
   const netClass = useStore((s) => s.net.netClass);
+  const edition = useStore((s) => s.edition);
   return (
     <>
       <Item close={close} onClick={() => useStore.setState({ dialog: "new" })} kbd={`${MOD}N`}>New…</Item>
-      <Item close={close} onClick={() => openAmbientDialog("blocks")}>New APN from building blocks…</Item>
+      {edition === "experimental" && <Item close={close} onClick={() => openAmbientDialog("blocks")}>New APN from building blocks…</Item>}
       <Item close={close} onClick={cmdOpen} kbd={`${MOD}O`}>Open…</Item>
       <Item close={close} onClick={() => cmdSave()} kbd={`${MOD}S`}>Save</Item>
       <Item close={close} onClick={() => cmdSave(true)} kbd={`${MOD}⇧S`}>Save as…</Item>
@@ -441,7 +447,7 @@ function FileItems({ close }: { close: () => void }) {
       <Item close={close} onClick={cmdPrint} kbd={`${MOD}P`}>Print…</Item>
       <hr />
       <SubMenu label="Examples">
-        {EXAMPLES.map((ex) => (
+        {EXAMPLES.filter((ex) => classInEdition(exampleClass(ex), edition)).map((ex) => (
           <Item key={ex.title} close={close} onClick={() => cmdOpenExample(ex.net)}>
             {ex.title}
           </Item>
@@ -524,11 +530,12 @@ function AnalyseItems({ close }: { close: () => void }) {
   const editing = mode === "edit";
   const ambient = isAmbient(netClass);
   const hasSource = useAmbient((s) => !!s.construction);
+  const experimental = useStore((s) => s.edition) === "experimental";
   return (
     <>
       {ambient && (
         <div className="menu-group" data-testid="ambient-menu">
-          <div className="menu-heading">Ambient (Konios)</div>
+          <div className="menu-heading">Ambient</div>
           <Item close={close} onClick={() => (editing ? startSimulation() : stopSimulation())} kbd="S">{editing ? "Play the step token game" : "Stop the step token game"}</Item>
           <Item close={close} onClick={() => openAmbientDialog("crg")}>Concurrent reachability graph…</Item>
           <Item close={close} onClick={() => openAmbientDialog("apnProps")}>APN properties…</Item>
@@ -558,8 +565,8 @@ function AnalyseItems({ close }: { close: () => void }) {
           {isColoured(netClass) && <Item close={close} onClick={() => void cmdUnfold()}>Unfold to an uncoloured net</Item>}
           {!ambient && <Item close={close} onClick={() => cmdTransform("reverse")} title="Open the net with every arc pointing the other way">Open the reversed net</Item>}
           {(netClass === "pt" || netClass === "xpt") && <Item close={close} onClick={() => cmdTransform("dual")} title="Open the net with places and transitions swapped">Open the dual net</Item>}
-          {netClass === "coloured" && (
-            <Item close={close} onClick={() => setNetClass("apn")} disabled={!editing} title="Read this coloured net as Konios's Ambient Petri net, with step semantics">
+          {netClass === "coloured" && experimental && (
+            <Item close={close} onClick={() => setNetClass("apn")} disabled={!editing} title="Read this coloured net as an Ambient Petri net, with step semantics">
               Treat as an APN (ambient net)
             </Item>
           )}
@@ -572,10 +579,27 @@ function AnalyseItems({ close }: { close: () => void }) {
 }
 
 function HelpItems({ close }: { close: () => void }) {
+  const edition = useStore((s) => s.edition);
   return (
     <>
       <Item close={close} onClick={() => openDocs()} kbd="F1">Docs (search everything)…</Item>
       <Item close={close} onClick={() => useStore.setState({ dialog: "help" })} kbd="?">Quick guide and shortcuts</Item>
+      <hr />
+      <div className="menu-group" data-testid="edition-menu">
+        <div className="menu-heading">Edition</div>
+        {EDITIONS.map((e) => (
+          <Item key={e} close={close} onClick={() => setEdition(e)} title={EDITION_HELP[e]}>
+            <span className="item-with-note">
+              <span className={e === edition ? "current" : ""}>
+                {e === edition ? "✓ " : ""}
+                {EDITION_LABELS[e]}
+              </span>
+              <span className="item-note">{EDITION_HELP[e]}</span>
+            </span>
+          </Item>
+        ))}
+      </div>
+      <hr />
       <Item close={close} onClick={() => useStore.setState({ dialog: "about" })}>About</Item>
     </>
   );

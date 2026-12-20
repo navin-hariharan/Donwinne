@@ -342,6 +342,13 @@ describe("SBML", () => {
     );
   });
 
+  it("writes Level 2 Version 3 on request, with the same model", () => {
+    const v4 = exportSbml(reaction("continuous"));
+    const v3 = exportSbml(reaction("continuous"), { version: 3 });
+    expect(v3).toContain('<sbml xmlns="http://www.sbml.org/sbml/level2/version3" level="2" version="3">');
+    expect(v3.replace(/version3|version="3"/g, "")).toBe(v4.replace(/version4|version="4"/g, ""));
+  });
+
   it("translates arbitrary rate expressions to MathML", () => {
     const net = reaction();
     net.transitions[0].rate = "k * A / (1 + exp(-B))";

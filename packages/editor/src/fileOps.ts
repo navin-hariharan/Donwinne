@@ -8,7 +8,7 @@ import { unfold } from "@pns/sim";
 import { autoLayout } from "./layout";
 import { EXPORT_PALETTE, NetDrawing } from "./NetDrawing";
 import { netBounds, pageView } from "./geometry";
-import { RecentFile, compiled, currentMarking, forgetRecent, loadNet, markSaved, newNet, recentText, rememberFile, toast, useStore } from "./store";
+import { RecentFile, classOffered, compiled, currentMarking, forgetRecent, loadNet, markSaved, newNet, recentText, rememberFile, toast, useStore } from "./store";
 import { FileFilter, desktop } from "./platform";
 import { WATERMARK, WATERMARK_HEIGHT, markPng, markText, svgWatermark } from "./watermark";
 
@@ -61,7 +61,7 @@ function pickFile(accept: string): Promise<File | null> {
 // ---------- commands ----------
 
 export function cmdNew(netClass: NetClass) {
-  if (!confirmDiscard()) return;
+  if (!classOffered(netClass) || !confirmDiscard()) return;
   newNet(netClass);
 }
 
@@ -283,9 +283,15 @@ export const EXPORT_FORMATS: ExportFormat[] = [
   { id: "candl", label: "CANDL (coloured ANDL)", ext: () => "candl", type: "text/plain", applies: isColoured, run: (n) => io.exportCandl(n) },
   { id: "lola", label: "LoLA", ext: () => "lola", type: "text/plain", applies: discrete, run: (n) => io.exportLola(n) },
   { id: "tina", label: "TINA (.net)", ext: () => "net", type: "text/plain", applies: discrete, run: (n) => io.exportTina(n) },
+  { id: "ina", label: "INA (.pnt)", ext: () => "pnt", type: "text/plain", applies: discrete, run: (n) => io.exportIna(n) },
+  { id: "maria", label: "Maria (.pn)", ext: () => "pn", type: "text/plain", applies: discrete, run: (n) => io.exportMaria(n) },
+  { id: "pep", label: "PEP low-level net (.ll_net)", ext: () => "ll_net", type: "text/plain", applies: discrete, run: (n) => io.exportPep(n) },
+  { id: "mckit", label: "MC-Kit (PEP net, 1-safe)", ext: () => "ll_net", type: "text/plain", applies: discrete, run: (n) => io.exportMcKit(n) },
+  { id: "prod", label: "PROD (.net)", ext: () => "net", type: "text/plain", applies: discrete, run: (n) => io.exportProd(n) },
   { id: "apnn", label: "APNN", ext: () => "apnn", type: "text/plain", applies: discrete, run: (n) => io.exportApnn(n) },
   { id: "prism", label: "PRISM model", ext: () => "sm", type: "text/plain", applies: (c) => c === "stochastic", run: (n) => io.exportPrism(n) },
-  { id: "sbml", label: "SBML", ext: () => "sbml", type: "application/xml", applies: (c) => plain(c) && !!timeBase(c), run: (n) => io.exportSbml(n) },
+  { id: "sbml23", label: "SBML Level 2 Version 3", ext: () => "sbml", type: "application/xml", applies: (c) => plain(c) && !!timeBase(c), run: (n) => io.exportSbml(n, { version: 3 }) },
+  { id: "sbml", label: "SBML Level 2 Version 4", ext: () => "sbml", type: "application/xml", applies: (c) => plain(c) && !!timeBase(c), run: (n) => io.exportSbml(n) },
   { id: "csv", label: "Declarations as CSV", ext: () => "csv", type: "text/csv", applies: petri, run: (n) => io.exportCsvDeclarations(n) },
   { id: "dnf", label: "Minimal cut sets (DNF)", ext: () => "dnf.txt", type: "text/plain", applies: isFaultTree, run: (n) => exportDnf(n) },
   { id: "tikz", label: "LaTeX (TikZ picture)", ext: () => "tex", type: "text/x-tex", applies: () => true, run: (n) => netTikz(n) },

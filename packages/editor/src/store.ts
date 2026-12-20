@@ -9,6 +9,7 @@ import {
   FTNodeType,
   Marking,
   Net,
+  NET_CLASS_LABELS,
   NetClass,
   Note,
   Place,
@@ -33,6 +34,7 @@ import {
 } from "@pns/core";
 import { sameButLayout, snap } from "./geometry";
 import { screenClassFor } from "./responsive";
+import { Edition, classInEdition, defaultEdition, isEdition } from "./edition";
 import { validateFaultTree } from "@pns/ft";
 import { Step, ambientErrors } from "@pns/apn";
 import { TimedState, timedDelay, timedEnabled, timedFire, timedInit } from "@pns/sim";
@@ -115,7 +117,7 @@ export interface State {
   bindingPicker: { transitionId: string; bindings: Binding[]; x: number; y: number } | null;
   contextMenu: { x: number; y: number; world: Point; targetId: string | null } | null;
   inlineEdit: { id: string; field: InlineField } | null;
-  dialog: null | "new" | "help" | "search" | "rg" | "about" | "analysis" | AmbientDialog | "ctl" | "slice" | "framework" | "docs";
+  dialog: null | "edition" | "new" | "help" | "search" | "rg" | "about" | "analysis" | AmbientDialog | "ctl" | "slice" | "framework" | "docs";
   theme: "light" | "dark" | "system";
   panel: "problems" | "elements" | "simulation" | "plot" | "faultTree";
   bottomOpen: boolean;
@@ -136,6 +138,8 @@ export interface State {
   /** Where the mouse last was over the canvas, in world coordinates; paste puts the copy there. */
   pointer: Point | null;
   recentFiles: RecentFile[];
+  /** Production or Experimental (Help > Edition): which net classes and tools the menus offer. */
+  edition: Edition;
 }
 
 const compiledCache = new WeakMap<Net, CompiledNet>();
@@ -177,7 +181,7 @@ const RECENT_MAX = 5;
 /** Larger files are not kept for the recent list, to leave room for the autosave. */
 const RECENT_MAX_CHARS = 1_000_000;
 
-type Prefs = Partial<Pick<State, "theme" | "snapToGrid" | "showMinimap" | "seenWelcome" | "sound" | "bottomHeight" | "propsWidth" | "showTrail">>;
+type Prefs = Partial<Pick<State, "theme" | "snapToGrid" | "showMinimap" | "seenWelcome" | "sound" | "bottomHeight" | "propsWidth" | "showTrail" | "edition">>;
 
 function loadPrefs(): Prefs {
   try {
@@ -211,7 +215,7 @@ function loadRecent(): RecentFile[] {
 const restored = typeof window !== "undefined" ? loadAutosave() : null;
 const prefs: Prefs = typeof window !== "undefined" ? loadPrefs() : {};
 const smallScreenNow = () => typeof window !== "undefined" && ["phone", "short"].includes(screenClassFor(window.innerWidth, window.innerHeight));
-const hasContent = (n: Net | undefined) => !!n && (n.places.length + n.transitions.length + (n.faultTree?.nodes.length ?? 0) > 0);
+export const hasContent = (n: Net | undefined) => !!n && (n.places.length + n.transitions.length + (n.faultTree?.nodes.length ?? 0) > 0);
 
 export const useStore = create<State>(() => ({
   net: restored?.net ?? emptyNet("pt"),
@@ -256,6 +260,7 @@ export const useStore = create<State>(() => ({
   ftFailed: [],
   pointer: null,
   recentFiles: typeof window !== "undefined" ? loadRecent() : [],
+  edition: isEdition(prefs.edition) ? prefs.edition : defaultEdition(),
 }));
 
 const set = useStore.setState;
@@ -281,10 +286,11 @@ useStore.subscribe((s, prev) => {
     s.sound !== prev.sound ||
     s.showTrail !== prev.showTrail ||
     s.bottomHeight !== prev.bottomHeight ||
-    s.propsWidth !== prev.propsWidth
+    s.propsWidth !== prev.propsWidth ||
+    s.edition !== prev.edition
   ) {
     try {
-      const p: Prefs = { theme: s.theme, snapToGrid: s.snapToGrid, showMinimap: s.showMinimap, seenWelcome: s.seenWelcome, sound: s.sound, bottomHeight: s.bottomHeight, propsWidth: s.propsWidth, showTrail: s.showTrail };
+      const p: Prefs = { theme: s.theme, snapToGrid: s.snapToGrid, showMinimap: s.showMinimap, seenWelcome: s.seenWelcome, sound: s.sound, bottomHeight: s.bottomHeight, propsWidth: s.propsWidth, showTrail: s.showTrail, edition: s.edition };
       localStorage.setItem(PREFS_KEY, JSON.stringify(p));
     } catch {
       /* ignore */
@@ -304,7 +310,7 @@ let coalesceTime = 0;
  */
 export function edit(fn: (net: Net) => Net, coalesce?: string) {
   const s = get();
-  if (s.mode === "simulate") return;
+  if (s.mode === "simulate" || locked()) return;
   const next = fn(s.net);
   if (next === s.net) return;
   const now = Date.now();
@@ -325,7 +331,7 @@ export function endCoalesce() {
 
 export function undo() {
   const s = get();
-  if (s.mode === "simulate" || !s.past.length) return;
+  if (s.mode === "simulate" || !s.past.length || locked()) return;
   coalesceKey = null;
   const net = s.past[s.past.length - 1];
   // Keep what was selected, where it still exists, so undoing a move leaves the nodes selected.
@@ -335,7 +341,7 @@ export function undo() {
 
 export function redo() {
   const s = get();
-  if (s.mode === "simulate" || !s.future.length) return;
+  if (s.mode === "simulate" || !s.future.length || locked()) return;
   coalesceKey = null;
   const net = s.future[0];
   set({ net, future: s.future.slice(1), past: [...s.past, s.net], dirty: true, selection: stillThere(net, s.selection) });
@@ -859,7 +865,7 @@ export function moveSelection(ids: string[], dx: number, dy: number, coalesce: s
 }
 
 export function snapSelection(ids: string[]) {
-  if (!get().snapToGrid) return;
+  if (!get().snapToGrid || readOnly()) return;
   const idSet = new Set(ids);
   const s = (v: number) => snap(v, true);
   const net = get().net;
@@ -1129,6 +1135,7 @@ export function applyLayout(pos: Map<string, Point>, bends?: Map<string, Point[]
 export function setNetClass(netClass: NetClass) {
   const net = get().net;
   if (net.netClass === netClass) return;
+  if (locked() || !classOffered(netClass)) return;
   if (!allowsExtendedArcs(netClass) && net.arcs.some((a) => a.kind !== "normal")) {
     toast("Remove read, inhibitor, reset, equal and modifier arcs before switching to a P/T net", "error");
     return;
@@ -1178,6 +1185,13 @@ export function loadNet(net: Net, fileName: string | null, filePath: string | nu
   set({ net, fileName, filePath, fileHandle, dirty: false, past: [], future: [], selection: [], page: null, dialog: null, arcKind: "normal", fitRequest: get().fitRequest + 1 });
 }
 
+/** Whether the chosen edition offers this net class; if not, says so. */
+export function classOffered(netClass: NetClass): boolean {
+  if (classInEdition(netClass, get().edition)) return true;
+  toast(`${NET_CLASS_LABELS[netClass]} is part of the Experimental edition (Help > Edition)`, "error");
+  return false;
+}
+
 export function newNet(netClass: NetClass) {
   const net = emptyNet(netClass);
   // An APN starts with the users' colour set of the thesis figures, BW = {b, w}, and a mode variable.
@@ -1203,6 +1217,7 @@ function canTokenGame(net: Net): string | null {
 }
 
 export function startSimulation() {
+  if (locked()) return;
   const net = get().net;
   const why = canTokenGame(net);
   if (why) {
@@ -1290,6 +1305,7 @@ export function simGoto(index: number) {
 
 /** Write the current simulation marking back into the net as its initial marking. */
 export function adoptMarking() {
+  if (locked()) return;
   const s = get();
   const M = currentMarking();
   if (!M) return;
@@ -1341,3 +1357,42 @@ export function advanceTime(d?: number) {
 }
 
 export { timedEnabled };
+
+// ---------- edition ----------
+
+/**
+ * In the Production edition, a model of a class the edition hides (a fault tree, an ambient net…) opens
+ * read-only: it can be viewed, exported and printed, but not edited, simulated or changed to another class.
+ */
+export function readOnly(s: Pick<State, "edition" | "net"> = get()): boolean {
+  return !classInEdition(s.net.netClass, s.edition);
+}
+
+export function readOnlyText(netClass: NetClass): string {
+  return `This ${NET_CLASS_LABELS[netClass]} model is read-only in the Production edition. Switch to the Experimental edition (Help > Edition) to edit it and use all its features.`;
+}
+
+let lockedToastAt = 0;
+/** True (and says why, at most every few seconds, so a drag does not repeat it) when the model is read-only. */
+function locked(): boolean {
+  if (!readOnly()) return false;
+  const now = Date.now();
+  if (now - lockedToastAt > 3000) {
+    lockedToastAt = now;
+    toast(readOnlyText(get().net.netClass), "error");
+  }
+  return true;
+}
+
+/** Switch between the Production and Experimental editions (Help > Edition). */
+export function setEdition(edition: Edition, opts: { quiet?: boolean } = {}) {
+  if (get().edition === edition) return;
+  const s = get();
+  // Leave the token game of a model that becomes read-only.
+  if (edition === "production" && s.mode === "simulate" && !classInEdition(s.net.netClass, edition)) stopSimulation();
+  set({ edition });
+  if (opts.quiet) return;
+  const netClass = get().net.netClass;
+  if (edition === "production" && !classInEdition(netClass, edition)) toast(`Production edition. This ${NET_CLASS_LABELS[netClass]} model is read-only here.`);
+  else toast(edition === "production" ? "Production edition: Petri nets, and time and rates" : "Experimental edition: every net class and tool");
+}

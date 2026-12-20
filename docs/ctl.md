@@ -27,9 +27,9 @@ This page is the reference. For the ambient method as a whole, see [Ambient Petr
 
 | Net | Menu item |
 | --- | --- |
-| APN or T-APN | **Analyse > Ambient (Konios) > Model checking (CTL)…** |
+| APN or T-APN | **Analyse > Ambient > Model checking (CTL)…** |
 | Any other Petri net class | **Analyse > Model checking (CTL)…** |
-| Desktop app | **Analyse > Model Checking (CTL)…** in the native menu (also in its "Ambient (Konios)" submenu) |
+| Desktop app | **Analyse > Model Checking (CTL)…** in the native menu (also in its "Ambient" submenu) |
 
 The dialog **Model checking (CTL)** has three tabs: **Formulas**, **Paths** and **Fault tolerance**. Its settings
 row (semantics, state limit, dead markings) applies to all three.

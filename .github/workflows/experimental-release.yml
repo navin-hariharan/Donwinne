@@ -1,0 +1,35 @@
+# Experimental release: on every push to the experimental branch, runs the desktop release jobs of
+# desktop-release.yml (tests, Windows, macOS and Linux installers) and publishes the result as an
+# experimental pre-release, versioned from the newest production release and the run number:
+# v0.4.6-experimental.57. Installed apps in the Experimental edition (Help > Edition) update to the
+# newest experimental build; apps in the Production edition stay on the production releases of main.
+#
+# "Run workflow" on the Actions tab (with the experimental branch chosen) does the same by hand, and
+# can raise the minor or major part instead: v0.5.0-experimental.58.
+name: Experimental release
+
+on:
+  push:
+    branches: [experimental]
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: Which part of the version to raise
+        type: choice
+        options: [patch, minor, major]
+        default: patch
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    name: Experimental
+    # Only the experimental branch makes experimental builds, also when started by hand.
+    if: github.ref_name == 'experimental'
+    uses: ./.github/workflows/desktop-release.yml
+    with:
+      bump: ${{ inputs.bump || 'patch' }}
+    secrets: inherit
+    permissions:
+      contents: write

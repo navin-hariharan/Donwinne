@@ -1,4 +1,4 @@
-// SBML Level 2 Version 4 (https://sbml.org): one compartment; places become species, constants
+// SBML Level 2 Version 4, or Version 3 on request (https://sbml.org): one compartment; places become species, constants
 // parameters, transitions reactions (input places reactants, output places products, read and modifier
 // arcs modifiers). Rates become kinetic laws in MathML; MassAction(k) expands to k * P1^w1 * P2^w2 ...
 // over the normal and read input arcs, as in the simulator.
@@ -26,7 +26,13 @@ interface MathCtx {
   laws?: Map<string, XmlEl>;
 }
 
-export function exportSbml(net: Net): string {
+/** SBML Level 2, Version 4 (the default) or 3; the model uses nothing that differs between them. */
+export interface SbmlOptions {
+  version?: 3 | 4;
+}
+
+export function exportSbml(net: Net, opts: SbmlOptions = {}): string {
+  const version = opts.version ?? 4;
   requireClass(net, "SBML", ["pt", "xpt", "stochastic", "continuous", "hybrid"]);
   requireArcKinds(net, "SBML", ["normal", "read", "modifier"]);
   const odd = net.transitions.find((t) => !t.coarse && t.kind && t.kind !== "stochastic" && t.kind !== "continuous");
@@ -119,7 +125,7 @@ export function exportSbml(net: Net): string {
 
   const id = sanitize(net.name, "model");
   return renderXml(
-    el("sbml", { xmlns: "http://www.sbml.org/sbml/level2/version4", level: "2", version: "4" }, [
+    el("sbml", { xmlns: `http://www.sbml.org/sbml/level2/version${version}`, level: "2", version: String(version) }, [
       el("model", { id, name: net.name }, [
         functionDefs.length > 0 && el("listOfFunctionDefinitions", {}, functionDefs),
         el("listOfCompartments", {}, [el("compartment", { id: "compartment", size: "1" })]),

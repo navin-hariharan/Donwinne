@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { VERSION_FILES, branchSlug, nextVersion, parseRelease, setVersion } from "../../scripts/release-version.mjs";
+import { VERSION_FILES, branchSlug, channelOf, nextVersion, parseRelease, setVersion } from "../../scripts/release-version.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const SCRIPT = path.join(ROOT, "scripts/release-version.mjs");
@@ -95,6 +95,27 @@ describe("setting the version", () => {
       }
       expect(readFileSync(path.join(dir, "packages/editor/src/version.ts"), "utf8")).toContain('APP_VERSION = "0.4.4-my-branch.57"');
       expect(() => setVersion("1.2", dir)).toThrow(/not a version/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("sets the desktop update channel from the version, so experimental builds write experimental*.yml", () => {
+    expect(channelOf("0.4.5")).toBe("latest");
+    expect(channelOf("0.4.5-my-branch.3")).toBe("latest");
+    expect(channelOf("0.4.5-experimental.12")).toBe("experimental");
+    const dir = mkdtempSync(path.join(tmpdir(), "pns-version-"));
+    try {
+      const files = [...VERSION_FILES, "packages/editor/src/version.ts"];
+      for (const f of files) cpSync(path.join(ROOT, f), path.join(dir, f), { recursive: true });
+      const desktop = (v: string) => {
+        setVersion(v, dir);
+        return JSON.parse(readFileSync(path.join(dir, "apps/desktop/package.json"), "utf8")).build.publish[0].channel;
+      };
+      expect(desktop("0.4.5-experimental.12")).toBe("experimental");
+      expect(desktop("0.4.6")).toBe("latest");
+      // The repository itself stays on the regular channel.
+      expect(JSON.parse(readFileSync(path.join(ROOT, "apps/desktop/package.json"), "utf8")).build.publish[0].channel).toBe("latest");
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

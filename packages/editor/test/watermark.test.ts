@@ -43,6 +43,11 @@ describe("export watermark", () => {
       const raw = f.run(net);
       if (typeof raw !== "string") continue;
       const text = markText(f.id, raw);
+      // INA and PROD files have no comment syntax: they are written as the tools expect, unmarked.
+      if (["ina", "prod"].includes(f.id)) {
+        expect(text, f.id).toBe(raw);
+        continue;
+      }
       expect(text, f.id).toContain(WATERMARK);
       if (["snoopy", "pnml", "andl"].includes(f.id)) {
         const back = importAny(text, `x.${f.ext(net)}`).net;

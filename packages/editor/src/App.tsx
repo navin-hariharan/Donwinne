@@ -1,4 +1,4 @@
-import React, { useEffect } from "react";
+import React, { useEffect, useState } from "react";
 import { Canvas } from "./Canvas";
 import { TopBar, ToolPalette } from "./Toolbar";
 import { PropsSheet } from "./PropsSheet";
@@ -9,6 +9,7 @@ import { cmdTransform, cmdUnfold, cmdExport, cmdExportPng, cmdExportPnml, cmdExp
 import { Dialogs } from "./Dialogs";
 import { Splitter } from "./Overlays";
 import { UpdateBanner } from "./UpdateBanner";
+import { ReadOnlyBanner } from "./ReadOnlyBanner";
 import { autoLayout } from "./layout";
 import { parentPage } from "./ContextMenu";
 import {
@@ -24,6 +25,7 @@ import {
   redo,
   requestFit,
   selectAll,
+  setEdition,
   setTool,
   simGoto,
   startSimulation,
@@ -154,6 +156,10 @@ export function runCommand(c: MenuCommand) {
       return openAmbientDialog("blocks");
     case "ambient:compose":
       return openAmbientDialog("compose");
+    case "edition:production":
+      return setEdition("production");
+    case "edition:experimental":
+      return setEdition("experimental");
   }
   if (c.startsWith("export:")) return cmdExport(c.slice(7));
 }
@@ -178,6 +184,28 @@ export function App() {
       m.content = theme === "system" || !panel ? m.dataset.initial : panel;
     });
   }, [theme]);
+
+  // The desktop shell follows the edition: its menus, and where updates come from.
+  // The installed app starts in the edition chosen in its installer or under Help > Edition, and on its
+  // first start on macOS and Linux asks for one. Until then nothing is sent, so the page's own default
+  // never overrides that choice.
+  const edition = useStore((s) => s.edition);
+  const dialog = useStore((s) => s.dialog);
+  const [editionKnown, setEditionKnown] = useState(!desktop()?.getEdition);
+  useEffect(() => {
+    const get = desktop()?.getEdition;
+    if (!get) return;
+    void get()
+      .then(({ edition: chosen, ask }) => {
+        setEdition(chosen, { quiet: true });
+        if (ask) useStore.setState({ dialog: "edition" });
+      })
+      .catch(() => {})
+      .finally(() => setEditionKnown(true));
+  }, []);
+  useEffect(() => {
+    if (editionKnown && dialog !== "edition") desktop()?.setEdition?.(edition);
+  }, [edition, editionKnown, dialog]);
 
   useEffect(() => {
     const title = `${dirty ? "• " : ""}${fileName ?? netName} — Donwinne`;
@@ -379,6 +407,7 @@ export function App() {
         )}
       </div>
       <Dialogs />
+      <ReadOnlyBanner />
       <UpdateBanner />
       {toast && (
         <div className={`toast ${toast.kind}`} role="status" onClick={() => (toast.onClick ? toast.onClick() : useStore.setState({ toast: null }))}>

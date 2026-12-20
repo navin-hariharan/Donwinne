@@ -86,6 +86,7 @@ describe("store audit", () => {
   });
 
   it("does not draw arc kinds the class forbids (stale arc kind, APN)", () => {
+    useStore.setState({ edition: "experimental" });
     loadNet(emptyNet("xpt"), null);
     useStore.setState({ arcKind: "reset" });
     loadNet(emptyNet("apn"), null);

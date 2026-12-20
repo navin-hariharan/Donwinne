@@ -45,20 +45,19 @@ The thesis is included with the documentation:
 6. **Verify** the T-APN (or the APN directly) with CTL model checking, qualitative analysis, path queries and fault
    tolerance checks (chapter 7).
 
-Every step has a menu item under **Analyse > Ambient (Konios)** (in the desktop app: **Analyse > Ambient (Konios)**
+Every step has a menu item under **Analyse > Ambient** (in the desktop app: **Analyse > Ambient**
 in the native menu bar as well).
 
 ## Thesis to app: the mapping table
 
-Source paths are relative to this folder. "Ambient" in the "How to use it" column means the **Analyse > Ambient
-(Konios)** menu.
+Source paths are relative to this folder. "Ambient" in the "How to use it" column means the **Analyse > Ambient** menu.
 
 | Thesis | Donwinne feature | Source | How to use it in the app |
 | --- | --- | --- | --- |
 | Ch. 2, Sec. 2.2.5: Ambient Guidance and Ambient Information Systems | The template groups of the CTL dialog follow this taxonomy | [templates.ts](../packages/analysis/src/templates.ts) | Model checking (CTL), **Property template** list |
 | Sec. 2.3.1, 2.3.2, 4.5: the ambient garage and conference room (Figs 4.13 to 4.17) | Case study models, with fragments and T-APN versions | [cases.ts](../packages/apn/src/cases.ts) | **File > Examples**: "Konios: ambient garage (APN)", "Konios: ambient conference room (APN)" |
 | Defs 1 and 2: multisets | Immutable multisets of colours in every place | [multiset.ts](../packages/core/src/multiset.ts) | Markings are shown as pairs (p, c) in the token game |
-| Def. 3: the APN class | Net class `apn` with colour-sensitive inhibitor arcs | [model.ts](../packages/core/src/model.ts), [ambient.ts](../packages/core/src/ambient.ts), [semantics.ts](../packages/apn/src/semantics.ts), [validate.ts](../packages/apn/src/validate.ts) | **File > New…**, group **Ambient (Konios)**, or **File > New APN from building blocks…** |
+| Def. 3: the APN class | Net class `apn` with colour-sensitive inhibitor arcs | [model.ts](../packages/core/src/model.ts), [ambient.ts](../packages/core/src/ambient.ts), [semantics.ts](../packages/apn/src/semantics.ts), [validate.ts](../packages/apn/src/validate.ts) | **File > New…**, group **Ambient**, or **File > New APN from building blocks…** |
 | Fig. 3.1 | Example net | [sem-examples.ts](../packages/apn/src/sem-examples.ts) | **File > Examples**: "Konios Fig. 3.1: colour-sensitive inhibitor arc (APN)" |
 | Sec. 3.3: step semantics; Def. 4: conflict | Steps, enabledness, firing, conflicts | [steps.ts](../packages/apn/src/steps.ts) | Step token game: **Play the step token game** (key S) |
 | Sec. 3.4, Def. 5, eq. 3.1: the CRG | Concurrent reachability graph | [crg.ts](../packages/apn/src/crg.ts) | Ambient > **Concurrent reachability graph…** |
@@ -178,7 +177,7 @@ A **maximal step** is an enabled step that is not contained in a larger enabled 
 
 ![The step token game panel](assets/images/step-game.png)
 
-Start it with **Analyse > Ambient (Konios) > Play the step token game**, or press **S** in the editor. The canvas
+Start it with **Analyse > Ambient > Play the step token game**, or press **S** in the editor. The canvas
 says "Step token game: click a green transition to fire it or add it to a step". Green transitions have at least one
 enabled mode.
 
@@ -214,7 +213,7 @@ $M \xrightarrow{U} M'$ for every enabled step *U*. Its reachable part is the **c
 
 ![The concurrent reachability graph dialog](assets/images/crg.png)
 
-Open **Analyse > Ambient (Konios) > Concurrent reachability graph…**. The graph is explored as soon as the dialog
+Open **Analyse > Ambient > Concurrent reachability graph…**. The graph is explored as soon as the dialog
 opens:
 
 | Control | Meaning |
@@ -260,7 +259,7 @@ transitions keeps user *c* from moving on until the system has answered *c*.
 
 ![The building blocks dialog](assets/images/building-blocks.png)
 
-Open **Analyse > Ambient (Konios) > Building blocks…** (or **File > New APN from building blocks…**). The tabs are:
+Open **Analyse > Ambient > Building blocks…** (or **File > New APN from building blocks…**). The tabs are:
 
 | Tab | Thesis | What you get |
 | --- | --- | --- |
@@ -281,7 +280,7 @@ every transition that puts users into *g*, it adds a colour-sensitive inhibitor 
 place to the new step transition. The new finishing place becomes a gluing place. Starting from a root net and
 applying forward compositions gives the **forward composite step nets** (Def. 9).
 
-In the app: **Analyse > Ambient (Konios) > Compose steps…**, tab **Forward (Def. 8)**. Choose the "Gluing place g",
+In the app: **Analyse > Ambient > Compose steps…**, tab **Forward (Def. 8)**. Choose the "Gluing place g",
 name the "Step transition t_s" and the "New finishing place p_f", add decision points, and press **Compose**.
 
 ### Backward composition (Defs 12 and 13)
@@ -307,7 +306,7 @@ Figs 4.7 and 4.8 are built in the tests ([model-figures.ts](../packages/apn/src/
 
 ## Properties of composite APNs
 
-**Analyse > Ambient (Konios) > APN properties…** checks the classes and the properties of Sec. 4.4.
+**Analyse > Ambient > APN properties…** checks the classes and the properties of Sec. 4.4.
 
 ![The APN properties dialog](assets/images/apn-properties.png)
 
@@ -435,7 +434,7 @@ Naming in Donwinne:
 ### In the app
 
 1. Open an APN that is a composite step net.
-2. Choose **Analyse > Ambient (Konios) > Construct T-APN** (APN only).
+2. Choose **Analyse > Ambient > Construct T-APN** (APN only).
 3. The T-APN opens as a new model, with the dialog **"T-APN φ(N) constructed"**. It shows the sizes of Pre_REP,
    Post_NEW and T_G, and any problems. The details block **"The sets of Sec. 6.3"** lists every set, the binding
    pairs and the new initial marking M′0.
@@ -472,7 +471,7 @@ compared and no difference was found).
 
 ### In the app
 
-Open **Analyse > Ambient (Konios) > Check equivalence…** (dialog "Behavioural equivalence of APN and T-APN"; it runs
+Open **Analyse > Ambient > Check equivalence…** (dialog "Behavioural equivalence of APN and T-APN"; it runs
 at once), or use the panel in the "T-APN φ(N) constructed" dialog.
 
 - On an **APN**, the T-APN is constructed for the check.
@@ -501,7 +500,7 @@ section maps chapter 7 to the app.
 
 ### Model checking (Sec. 7.1)
 
-Open **Analyse > Ambient (Konios) > Model checking (CTL)…**. Formulas use Charlie's syntax, so the thesis's formulas
+Open **Analyse > Ambient > Model checking (CTL)…**. Formulas use Charlie's syntax, so the thesis's formulas
 can be typed as printed. The 22 property templates follow the thesis's classification:
 
 | Group in the dialog | Thesis section | Templates |
@@ -600,8 +599,8 @@ The two differences under interleaving, in short:
 ### Reproducing it yourself in the app
 
 1. **File > Examples > Konios: ambient garage (APN)**.
-2. **Analyse > Ambient (Konios) > Construct T-APN**, then **Keep the T-APN open**.
-3. **Analyse > Ambient (Konios) > Model checking (CTL)…**, set **Semantics** to **Colour-blind (as in the thesis)**
+2. **Analyse > Ambient > Construct T-APN**, then **Keep the T-APN open**.
+3. **Analyse > Ambient > Model checking (CTL)…**, set **Semantics** to **Colour-blind (as in the thesis)**
    and "up to" to at least **573,441** states (for example 600,000).
 4. Pick templates with **Thesis example**, or type the thesis's formulas, and press **Check**. Expect a few seconds
    for the first check while the state space is built; it is reused for the next formulas.
@@ -618,7 +617,7 @@ entrance.
 
 ### 2. Play steps
 
-1. Press **S** (or **Analyse > Ambient (Konios) > Play the step token game**).
+1. Press **S** (or **Analyse > Ambient > Play the step token game**).
 2. In the bottom panel, **Enabled steps** lists three steps: `{(access_granted,1)}`, `{(access_granted,2)}` and
    `{(access_granted,1),(access_granted,2)}`. With **Maximal**, only the pair is left. There are no conflicts.
 3. Press **X** (fire a maximal step): both cars pass the entrance together.
@@ -629,7 +628,7 @@ entrance.
 
 ### 3. Build the CRG
 
-1. **Analyse > Ambient (Konios) > Concurrent reachability graph…**. With the default limits (2000 states, 30000
+1. **Analyse > Ambient > Concurrent reachability graph…**. With the default limits (2000 states, 30000
    edges) the graph is **Partial**: the full CRG has more than 66,000 states.
 2. Tick **Maximal steps only** and press **Explore again**: the graph is **Complete**, with 82 states, 156 edges and
    1 dead state.
@@ -637,14 +636,14 @@ entrance.
 
 ### 4. Check the structure
 
-**Analyse > Ambient (Konios) > APN properties…**: Composite step net is **yes**, with a derivation of 1 root net, 5
+**Analyse > Ambient > APN properties…**: Composite step net is **yes**, with a derivation of 1 root net, 5
 forward and 3 backward compositions; the net is pure and ordinary. The Behaviour section explores up to 3000 states
 of CRG(N) by default, which is only part of the garage's graph, so its verdicts rest on a partial graph. The
 maximal-step CRG of step 3 is the complete picture.
 
 ### 5. Construct the T-APN
 
-**Analyse > Ambient (Konios) > Construct T-APN**. The T-APN "Ambient garage (Konios 2015, Fig. 4.15) (T-APN)" opens.
+**Analyse > Ambient > Construct T-APN**. The T-APN "Ambient garage (Konios 2015, Fig. 4.15) (T-APN)" opens.
 The dialog shows Pre_REP 15, Post_NEW 22, T_G 8 and no problems. Open "The sets of Sec. 6.3" to see M′0 with
 (ctrl_entrance, bar_0) and (ctrl_entrance, bar_1): both cars may proceed.
 
@@ -652,14 +651,13 @@ The dialog shows Pre_REP 15, Post_NEW 22, T_G 8 and no problems. Open "The sets 
 
 In the same dialog, press **Check equivalence**. For the full garage, the verdict at 1000 state pairs is
 **Unknown**: no difference was found, but the CRGs are too large to compare completely. To see a complete
-**Equivalent** verdict, try **File > Examples > Konios Fig. 4.10: bidirectional step (APN)** and **Analyse > Ambient
-(Konios) > Check equivalence…**: equivalent, 256 states and 3344 edges.
+**Equivalent** verdict, try **File > Examples > Konios Fig. 4.10: bidirectional step (APN)** and **Analyse > Ambient > Check equivalence…**: equivalent, 256 states and 3344 edges.
 
 Press **Back to the APN** to return to the garage.
 
 ### 7. Check a CTL property
 
-1. **Analyse > Ambient (Konios) > Model checking (CTL)…**. Semantics is **Maximal steps**.
+1. **Analyse > Ambient > Model checking (CTL)…**. Semantics is **Maximal steps**.
 2. Choose the template **Reaching user's goal** (group "Common general (7.1.2.2)") and press **Thesis example**,
    then **Use this property**. The formula is
 

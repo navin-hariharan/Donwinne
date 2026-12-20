@@ -1,4 +1,4 @@
-// Helpers shared by the text exporters (ANDL, LoLA, TINA, APNN, PRISM, SBML, CSV).
+// Helpers shared by the text exporters (ANDL, LoLA, TINA, APNN, PRISM, SBML, CSV, INA, PROD, Maria, PEP).
 
 import {
   Arc,
@@ -45,8 +45,8 @@ export function requireClass(net: Net, format: string, allowed: NetClass[]): voi
  * keep them are listed.
  */
 const ARC_KIND_FORMATS: Record<Arc["kind"], string[]> = {
-  normal: ["Snoopy", "PNML", "ANDL", "APNN", "PRISM", "SBML", "TINA", "LoLA"],
-  read: ["Snoopy", "PNML", "ANDL", "APNN", "PRISM", "SBML", "TINA", "LoLA"],
+  normal: ["Snoopy", "PNML", "ANDL", "APNN", "PRISM", "SBML", "TINA", "LoLA", "INA", "PROD", "Maria", "PEP", "MC-Kit"],
+  read: ["Snoopy", "PNML", "ANDL", "APNN", "PRISM", "SBML", "TINA", "LoLA", "INA", "PROD", "Maria", "PEP", "MC-Kit"],
   inhibitor: ["Snoopy", "PNML", "ANDL", "APNN", "PRISM", "TINA"],
   equal: ["Snoopy", "PNML", "ANDL", "APNN", "PRISM", "TINA"],
   reset: ["Snoopy", "PNML", "ANDL", "APNN", "PRISM"],
@@ -166,6 +166,36 @@ export function arcsOf(net: Net, names: Names, opts: { modifiers?: boolean } = {
     else if (out.has(a.source) && names.place.has(a.target)) out.get(a.source)!.post.push({ place: names.place.get(a.target)!, arc: a });
   }
   return out;
+}
+
+/**
+ * The arcs of a transition as an ordinary net sees them: tokens consumed from and produced into each
+ * place (by exported place identifier). A read arc of weight r with normal input arcs of total weight
+ * n on the same place needs max(n, r) tokens and removes n (each arc is checked on its own), so it
+ * becomes a consume of max(n, r) and a produce of the difference: the same interleaving behaviour,
+ * for formats without read arcs. Modifier arcs are left out.
+ */
+export function ordinaryArcs(net: Net, names: Names, t: Transition, arcs = arcsOf(net, names)): { consume: Map<string, number>; produce: Map<string, number> } {
+  const { pre, post } = arcs.get(t.id) ?? { pre: [], post: [] };
+  const consume = new Map<string, number>();
+  const produce = new Map<string, number>();
+  const add = (m: Map<string, number>, p: string, w: number) => m.set(p, (m.get(p) ?? 0) + w);
+  const normal = new Map<string, number>();
+  const read = new Map<string, number>();
+  for (const { place, arc } of pre) {
+    const w = evalCount(net, weightOf(arc), `The weight of an arc of "${t.name}"`);
+    if (arc.kind === "read") read.set(place, Math.max(read.get(place) ?? 0, w));
+    else add(normal, place, w);
+  }
+  for (const p of new Set([...normal.keys(), ...read.keys()])) {
+    const n = normal.get(p) ?? 0;
+    const c = Math.max(n, read.get(p) ?? 0);
+    add(consume, p, c);
+    if (c > n) add(produce, p, c - n);
+  }
+  for (const { place, arc } of post) add(produce, place, evalCount(net, weightOf(arc), `The weight of an arc of "${t.name}"`));
+  for (const m of [consume, produce]) for (const [p, w] of m) if (w === 0) m.delete(p);
+  return { consume, produce };
 }
 
 // ---------------------------------------------------------------------------------------------

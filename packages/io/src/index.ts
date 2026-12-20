@@ -31,6 +31,8 @@ export { exportApnn } from "./apnn";
 export { exportPrism } from "./prism";
 export type { PrismOptions } from "./prism";
 export { exportSbml } from "./sbml";
+export type { SbmlOptions } from "./sbml";
+export { exportIna, exportMaria, exportMcKit, exportPep, exportProd } from "./analysis-tools";
 export { exportCsvDeclarations } from "./csv";
 export { ExportError } from "./text-common";
 export type { DomParserLike, DomParserOption } from "./xml";

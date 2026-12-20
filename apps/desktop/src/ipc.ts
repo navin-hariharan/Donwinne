@@ -14,6 +14,8 @@ export const IPC = {
   updateStatus: "pns:update-status",
   updateGet: "pns:update-get",
   updateAction: "pns:update-action",
+  setEdition: "pns:set-edition",
+  getEdition: "pns:get-edition",
 } as const;
 
 export type NativeEditCommand = "undo" | "redo" | "delete" | "selectAll";

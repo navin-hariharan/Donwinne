@@ -7,7 +7,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import type { FileFilter, MenuCommand, OpenedFile } from "../../../packages/editor/src/platform";
 import { IPC, type NativeEditCommand } from "./ipc";
-import { automaticUpdates, checkForUpdates, handleUpdateAction, initUpdater, setAutomaticUpdates, updateStatus, updatesSupported } from "./updater";
+import { automaticUpdates, checkForUpdates, editionToAsk, handleUpdateAction, initUpdater, setAutomaticUpdates, setUpdateEdition, updateEdition, updateStatus, updatesSupported } from "./updater";
 
 const APP_NAME = "Donwinne";
 const MODEL_EXT = ".pns.json";
@@ -428,6 +428,18 @@ function registerIpc(): void {
 
   handle(IPC.updateGet, () => updateStatus());
 
+  // The edition the page starts in: the one chosen in the installer or under Help > Edition, and whether
+  // to ask for it first (the first start on macOS and Linux).
+  handle(IPC.getEdition, () => ({ edition: updateEdition(), ask: editionToAsk() }));
+
+  // Help > Edition in the page: the menus follow it, and so does the updater.
+  listen(IPC.setEdition, (_e, edition: unknown) => {
+    if (edition !== "production" && edition !== "experimental") return;
+    const before = updateEdition();
+    setUpdateEdition(edition);
+    if (before !== edition) Menu.setApplicationMenu(buildMenu());
+  });
+
   listen(IPC.updateAction, (e, action: unknown) => {
     if (action === "restart") void restartToUpdate(windowOf(e.sender));
     else if (action === "download" || action === "later" || action === "open-page") handleUpdateAction(action);
@@ -461,6 +473,8 @@ function item(label: string, command: MenuCommand, accelerator?: string): MenuIt
 }
 
 function buildMenu(): Menu {
+  // Production shows the Petri net and time-and-rates tools; Experimental everything (Help > Edition).
+  const experimental = updateEdition() === "experimental";
   const template: MenuItemConstructorOptions[] = [];
   if (isMac) template.push({ role: "appMenu" });
 
@@ -468,7 +482,7 @@ function buildMenu(): Menu {
     label: "&File",
     submenu: [
       item("New…", "new", "CmdOrCtrl+N"),
-      item("New APN from Building Blocks…", "ambient:blocks"),
+      ...(experimental ? [item("New APN from Building Blocks…", "ambient:blocks")] : []),
       item("Open…", "open", "CmdOrCtrl+O"),
       ...(isMac ? [{ role: "recentDocuments" as const, submenu: [{ role: "clearRecentDocuments" as const }] }] : []),
       { type: "separator" },
@@ -485,11 +499,17 @@ function buildMenu(): Menu {
           item("CANDL…", "export:candl"),
           item("LoLA…", "export:lola"),
           item("TINA…", "export:tina"),
+          item("INA…", "export:ina"),
+          item("Maria…", "export:maria"),
+          item("PEP Low-Level Net…", "export:pep"),
+          item("MC-Kit (PEP Net)…", "export:mckit"),
+          item("PROD…", "export:prod"),
           item("APNN…", "export:apnn"),
           item("PRISM…", "export:prism"),
-          item("SBML…", "export:sbml"),
+          item("SBML Level 2 Version 3…", "export:sbml23"),
+          item("SBML Level 2 Version 4…", "export:sbml"),
           item("Declarations as CSV…", "export:csv"),
-          item("Minimal Cut Sets (DNF)…", "export:dnf"),
+          ...(experimental ? [item("Minimal Cut Sets (DNF)…", "export:dnf")] : []),
           item("LaTeX (TikZ)…", "export:tikz"),
           { type: "separator" },
           item("SVG Image…", "export-svg"),
@@ -536,6 +556,30 @@ function buildMenu(): Menu {
     ],
   });
 
+  // The ambient tools belong to the Experimental edition.
+  const ambientMenu: MenuItemConstructorOptions[] = experimental
+    ? [
+        { type: "separator" },
+        {
+          label: "Ambient",
+          submenu: [
+            item("Step Token Game", "simulate"),
+            item("Concurrent Reachability Graph…", "ambient:crg"),
+            item("APN Properties…", "ambient:props"),
+            item("Model Checking (CTL)…", "ctl"),
+            { type: "separator" },
+            item("Construct T-APN", "ambient:construct"),
+            item("Check Equivalence…", "ambient:equivalence"),
+            { type: "separator" },
+            item("Building Blocks…", "ambient:blocks"),
+            item("Compose Steps…", "ambient:compose"),
+            { type: "separator" },
+            item("Framework Pipeline (APN → T-APN → Slice)…", "framework"),
+          ],
+        },
+      ]
+    : [];
+
   template.push({
     label: "&Analyse",
     submenu: [
@@ -548,24 +592,7 @@ function buildMenu(): Menu {
       item("Unfold to an Uncoloured Net", "unfold"),
       item("Open the Reversed Net", "reverse"),
       item("Open the Dual Net", "dual"),
-      { type: "separator" },
-      {
-        label: "Ambient (Konios)",
-        submenu: [
-          item("Step Token Game", "simulate"),
-          item("Concurrent Reachability Graph…", "ambient:crg"),
-          item("APN Properties…", "ambient:props"),
-          item("Model Checking (CTL)…", "ctl"),
-          { type: "separator" },
-          item("Construct T-APN", "ambient:construct"),
-          item("Check Equivalence…", "ambient:equivalence"),
-          { type: "separator" },
-          item("Building Blocks…", "ambient:blocks"),
-          item("Compose Steps…", "ambient:compose"),
-          { type: "separator" },
-          item("Framework Pipeline (APN → T-APN → Slice)…", "framework"),
-        ],
-      },
+      ...ambientMenu,
     ],
   });
 
@@ -577,6 +604,14 @@ function buildMenu(): Menu {
     submenu: [
       item("Docs", "docs", "F1"),
       item("Quick Guide", "help"),
+      { type: "separator" },
+      {
+        label: "Edition",
+        submenu: [
+          { label: "Production", type: "radio", checked: !experimental, click: () => send("edition:production") },
+          { label: "Experimental", type: "radio", checked: experimental, click: () => send("edition:experimental") },
+        ],
+      },
       { type: "separator" },
       { label: "Check for Updates…", click: () => void checkForUpdates(true) },
       {

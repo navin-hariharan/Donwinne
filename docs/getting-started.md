@@ -103,7 +103,7 @@ the part that matters for a property.
 - **File > Open…** (Ctrl+O) opens Donwinne and PNML files. **File > Import (Snoopy, PNML, ANDL)…**
   also reads Snoopy files of every class, ANDL, CANDL and DNF fault trees. You can also drop a file onto
   the window.
-- **File > Export as** writes Snoopy, PNML, ANDL, CANDL, LoLA, TINA, APNN, PRISM, SBML, CSV, DNF, LaTeX
+- **File > Export as** writes Snoopy, PNML, ANDL, CANDL, LoLA, TINA, INA, PROD, Maria, PEP, MC-Kit, APNN, PRISM, SBML, CSV, DNF, LaTeX
   (TikZ), SVG and PNG, whichever fit the net.
 - The model is also **auto-saved** in the browser a moment after every change and comes back the next
   time you open the app there. That is a safety net, not a replacement for saving a file.

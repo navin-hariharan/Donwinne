@@ -116,6 +116,10 @@ const api: PnsDesktopApi = {
   updateAction(action: UpdateAction) {
     ipcRenderer.send(IPC.updateAction, action);
   },
+  setEdition(edition) {
+    ipcRenderer.send(IPC.setEdition, edition);
+  },
+  getEdition: () => ipcRenderer.invoke(IPC.getEdition),
 };
 
 contextBridge.exposeInMainWorld("pnsDesktop", api);

@@ -165,7 +165,7 @@ from the class badge in the toolbar.
 | Time and rates | Timed, Stochastic, Continuous, Hybrid | Firing intervals; exponential and general rates; ODEs; stochastic and continuous parts in one net |
 | Coloured with rates | Coloured stochastic, continuous and hybrid | The above with colours, simulated by unfolding |
 | Fuzzy | Fuzzy stochastic, continuous and hybrid, and their coloured variants | Uncertain parameters as fuzzy numbers, giving bands in the plots |
-| Ambient (Konios) | Ambient Petri net (APN), Transformed APN (T-APN) | Colour-sensitive inhibitor arcs, capacities, step semantics; the thesis's chapters 3 to 7 |
+| Ambient | Ambient Petri net (APN), Transformed APN (T-APN) | Colour-sensitive inhibitor arcs, capacities, step semantics; the thesis's chapters 3 to 7 |
 | Special | Modulo, Music, Freestyle | Arithmetic modulo $m$; transitions that play notes; free drawing |
 | Reliability | Fault tree, Extended fault tree | Events and gates; repair and dynamic gates (PAND, SPARE, FDEP) |
 
@@ -289,7 +289,7 @@ See [docs/ctl.md](docs/ctl.md).
 | --- | --- |
 | **Open and save** | Donwinne's own `.pns.json` |
 | **Import** | Snoopy (every net class, with declarations), PNML, ANDL and CANDL |
-| **Export** | Snoopy, PNML, ANDL / CANDL, LoLA, TINA, APNN, PRISM, SBML, CSV, DNF (cut sets), LaTeX / TikZ, SVG, PNG, and printing; reachability graphs as SVG, PNG, GraphViz DOT and CSV |
+| **Export** | Snoopy, PNML, ANDL / CANDL, LoLA, TINA, INA, PROD, Maria, PEP, MC-Kit, APNN, PRISM, SBML (Level 2 Version 3 and 4), CSV, DNF (cut sets), LaTeX / TikZ, SVG, PNG, and printing; reachability graphs as SVG, PNG, GraphViz DOT and CSV |
 
 Every exported file is marked *Exported from Donwinne*: visibly below pictures and prints, and as a comment or
 metadata in the other formats, written so the file still opens in its tools.
@@ -459,10 +459,10 @@ to build the models, and a way to verify them with existing model checking techn
 | Chapter | Contribution | In Donwinne |
 | --- | --- | --- |
 | 2. Ambient Systems | What ambient systems are, and their categories | The two case studies under File > Examples |
-| 3. Ambient Petri Nets | APNs (Def. 3), colour-sensitive inhibitor arcs, step semantics | APN net class; Analyse > Ambient (Konios) > Play the step token game, Concurrent reachability graph… |
-| 4. Modelling with APNs | The step-modelling approach: building blocks, forward and backward composition, properties of the composite nets | Analyse > Ambient (Konios) > Building blocks…, Compose steps…, APN properties… |
+| 3. Ambient Petri Nets | APNs (Def. 3), colour-sensitive inhibitor arcs, step semantics | APN net class; Analyse > Ambient > Play the step token game, Concurrent reachability graph… |
+| 4. Modelling with APNs | The step-modelling approach: building blocks, forward and backward composition, properties of the composite nets | Analyse > Ambient > Building blocks…, Compose steps…, APN properties… |
 | 5. Transformed APNs | T-APNs (Defs 20 and 21), complementary places instead of inhibitors | T-APN net class |
-| 6. Relating APNs with T-APNs | The construction φ and behavioural equivalence (Theorem 1) | Analyse > Ambient (Konios) > Construct T-APN, Check equivalence… (with a replayable counterexample) |
+| 6. Relating APNs with T-APNs | The construction φ and behavioural equivalence (Theorem 1) | Analyse > Ambient > Construct T-APN, Check equivalence… (with a replayable counterexample) |
 | 7. Verification of Ambient Systems Using T-APNs | Model checking, qualitative properties, paths, fault tolerance | Analyse > Model checking (CTL)…: formulas, 22 property templates, paths, fault tolerance |
 
 #### Reproducing the thesis's results
@@ -545,7 +545,9 @@ Build each on its own OS. Signing, notarisation and other details are in
 ### Releases
 
 [`.github/workflows/desktop-release.yml`](.github/workflows/desktop-release.yml) builds all three on
-GitHub and publishes them as a release on every push. Each run picks a new version, runs the type
+GitHub and publishes them as a release on every push to `main` or `experimental`
+([`.github/workflows/experimental-release.yml`](.github/workflows/experimental-release.yml) runs the same
+steps for `experimental`). Other branches make no release. Each run picks a new version, runs the type
 check and the tests, builds the installers on Linux, Windows and macOS, and creates the release with
 them. Versions follow [semantic versioning](https://semver.org) and are worked out by
 [`scripts/release-version.mjs`](scripts/release-version.mjs):
@@ -553,7 +555,7 @@ them. Versions follow [semantic versioning](https://semver.org) and are worked o
 | Push or run | Version | Release |
 | --- | --- | --- |
 | Push to `main` | The newest tag raised by a patch: `v0.4.3` → `v0.4.4` → `v0.4.5` | Latest release; installed apps update to it |
-| Push to any other branch | The next version, the branch and the run number: `v0.4.4-my-branch.57` | Pre-release; installed apps ignore it |
+| Push to `experimental` | The next version, the branch and the run number: `v0.4.4-experimental.57` | Pre-release; only apps set to the Experimental edition update to it |
 | **Run workflow** on the Actions tab, with *minor* or *major* | `v0.4.5` → `v0.5.0`, or → `v1.0.0` | Latest release |
 | A version set by hand in the `package.json` files, newer than every tag | That version, for example `v1.0.0`; the next pushes count on from it | Latest release |
 
@@ -567,7 +569,17 @@ the workflow to sign and notarise.
 Installed desktop apps (0.4.2 and newer) update themselves from these releases. Like Discord, they
 download a new version in the background and install it when you restart, with a **Restart Now**
 banner. Under **Help** are **Check for Updates…** and **Install Updates Automatically** (turn it off to
-be asked first). macOS installs updates only into signed builds. Details are in
+be asked first). macOS installs updates only into signed builds.
+
+**Help > Edition** switches between two editions. **Production** keeps place/transition, extended,
+coloured, timed, stochastic, continuous and hybrid nets and hides the other groups (coloured with
+rates, fuzzy, ambient, special and reliability); its desktop app updates only from `main` releases.
+**Experimental** shows everything and updates from `experimental` pre-releases. Switching edition
+also switches the update source, and the next update check installs the newest build of that
+edition, even if its version number is lower. Builds from `main` start in Production, builds from
+`experimental` start in Experimental.
+The Windows installer asks which edition to install, and on macOS and Linux the app asks once on its first
+start. In Production, models of a hidden class open read-only, with a button to switch to Experimental. Details are in
 [apps/desktop/README.md](apps/desktop/README.md#updates).
 
 ### Installing the web app
@@ -637,7 +649,7 @@ The full list, with touch gestures, is in [docs/editor.md#keyboard-shortcuts](do
 ## Testing
 
 ```sh
-pnpm test          # 1627 tests in 61 files
+pnpm test          # 1884 tests in 64 files
 pnpm typecheck     # sources, tests and the desktop app
 pnpm test:deploy   # builds the web and desktop apps and checks them in a browser and in Electron
 pnpm bench         # state-space benchmarks

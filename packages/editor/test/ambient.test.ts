@@ -10,6 +10,8 @@ const M = () => {
 };
 
 beforeEach(() => {
+  // Ambient nets are part of the Experimental edition (Help > Edition).
+  useStore.setState({ edition: "experimental" });
   stopSimulation();
   useAmbient.setState({ pending: [], collecting: false, maximalOnly: false, picker: null });
 });

@@ -31,7 +31,7 @@ Every Donwinne model belongs to a **net class**. The class decides what the mode
 
 ![Choosing a net class](assets/images/class-menu.png)
 
-You choose the class when you create a model with **File > New…**. The **Create a new model** dialog groups the classes as *Petri nets*, *Time and rates*, *Coloured with rates*, *Fuzzy*, *Ambient (Konios)*, *Special* and *Reliability*. You can change the class of a Petri net later with the class badge in the toolbar (see [Switching class](#switching-class)).
+You choose the class when you create a model with **File > New…**. The **Create a new model** dialog groups the classes as *Petri nets*, *Time and rates*, *Coloured with rates*, *Fuzzy*, *Ambient*, *Special* and *Reliability*. You can change the class of a Petri net later with the class badge in the toolbar (see [Switching class](#switching-class)).
 
 ## Summary of classes
 
@@ -352,7 +352,7 @@ The *Water supply* example is a fault tree. The meaning of the dynamic gates in 
 
 You can change a Petri net's class at any time:
 
-- click the **class badge** in the toolbar and pick a class (grouped as *Petri nets*, *Time and rates*, *Coloured with rates*, *Fuzzy*, *Ambient (Konios)* and *Other*); or
+- click the **class badge** in the toolbar and pick a class (grouped as *Petri nets*, *Time and rates*, *Coloured with rates*, *Fuzzy*, *Ambient* and *Other*); or
 - select nothing and use **Net class** in the properties panel.
 
 Switching is one undoable step, and Donwinne adapts the model:

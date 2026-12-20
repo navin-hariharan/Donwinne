@@ -59,6 +59,8 @@ export type MenuCommand =
   | "ambient:equivalence"
   | "ambient:blocks"
   | "ambient:compose"
+  | "edition:production"
+  | "edition:experimental"
   | `export:${string}`;
 
 /**
@@ -93,6 +95,16 @@ export interface DesktopBridge {
   onUpdate?(cb: (status: UpdateStatus) => void): () => void;
   /** Answer the update banner. */
   updateAction?(action: UpdateAction): void;
+  /**
+   * Tell the shell which edition is chosen (Help > Edition), so its menus match and the updater
+   * follows production releases or experimental builds.
+   */
+  setEdition?(edition: "production" | "experimental"): void;
+  /**
+   * The edition chosen in the installer or under Help > Edition, which the page starts in; `ask` on the
+   * installed app's first start on macOS and Linux, whose installers cannot ask.
+   */
+  getEdition?(): Promise<{ edition: "production" | "experimental"; ask: boolean }>;
 }
 
 declare global {

@@ -1,6 +1,6 @@
 # File formats
 
-Donwinne saves models in its own format and exchanges them with other Petri net tools: Snoopy, tools that read PNML, the ANDL family (Charlie, Marcie, Spike), LoLA, TINA, the APNN toolbox, PRISM and SBML tools. It can also export pictures (SVG, PNG, LaTeX/TikZ) and print. This page lists every format, what it can hold, and what is lost on the way.
+Donwinne saves models in its own format and exchanges them with other Petri net tools: Snoopy, tools that read PNML, the ANDL family (Charlie, Marcie, Spike), LoLA, TINA, INA, PROD, Maria, PEP and MC-Kit, the APNN toolbox, PRISM and SBML tools. It can also export pictures (SVG, PNG, LaTeX/TikZ) and print. This page lists every format, what it can hold, and what is lost on the way.
 
 ## Contents
 
@@ -12,6 +12,7 @@ Donwinne saves models in its own format and exchanges them with other Petri net 
 - [ANDL and CANDL](#andl-and-candl)
 - [LoLA](#lola)
 - [TINA](#tina)
+- [INA, PROD, Maria, PEP and MC-Kit](#ina-prod-maria-pep-and-mc-kit)
 - [APNN](#apnn)
 - [PRISM](#prism)
 - [SBML](#sbml)
@@ -35,9 +36,14 @@ Donwinne saves models in its own format and exchanges them with other Petri net 
 | CANDL | `.candl` | yes | yes | coloured, coloured stochastic, coloured continuous, coloured hybrid |
 | LoLA | `.lola` | no | yes | P/T, extended, timed, stochastic, music |
 | TINA | `.net` | no | yes | P/T, extended, timed, stochastic, music |
+| INA | `.pnt` | no | yes | P/T, extended, timed, stochastic, music |
+| PROD | `.net` | no | yes | P/T, extended, timed, stochastic, music |
+| Maria | `.pn` | no | yes | P/T, extended, timed, stochastic, music |
+| PEP low-level net | `.ll_net` | no | yes | P/T, extended, timed, stochastic, music |
+| MC-Kit (PEP net) | `.ll_net` | no | yes | 1-safe nets of the classes above |
 | APNN | `.apnn` | no | yes | P/T, extended, timed, stochastic, music |
 | PRISM | `.sm` | no | yes | stochastic |
-| SBML | `.sbml` | no | yes | stochastic, continuous, hybrid |
+| SBML (Level 2 Version 3 or 4) | `.sbml` | no | yes | stochastic, continuous, hybrid |
 | Declarations as CSV | `.csv` | no | yes | Petri nets |
 | Minimal cut sets (DNF) | `.dnf.txt` | yes | yes | fault trees |
 | LaTeX (TikZ picture) | `.tex` | no | yes | all |
@@ -224,6 +230,20 @@ ANDL is not available for fuzzy, modulo, freestyle and ambient nets, or for faul
 - in timed nets, firing intervals become TINA's static intervals, with `w[` for an infinite upper bound;
 - capacities are not written.
 
+## INA, PROD, Maria, PEP and MC-Kit
+
+These five formats hold ordinary place/transition nets, and are written for place/transition, extended, timed, stochastic and music nets. Their layout follows Snoopy's own exporters, and each is checked by reading the files back with an independent reader and comparing the reachable behaviour on random nets.
+
+- [INA](https://www2.informatik.hu-berlin.de/~starke/ina.html) (Integrated Net Analyzer): **File > Export as > INA (.pnt)** writes the `P M PRE,POST` table with place and transition names; names are cut to 16 characters (kept unique) and capacities are written in the place table.
+- [PROD](http://www.tcs.hut.fi/Software/prod/) (reachability analyser): **File > Export as > PROD (.net)** writes `#place` and `#trans … #endtr` blocks. PROD has no capacities, so a net with capacities is refused.
+- [Maria](http://www.tcs.hut.fi/Software/maria/) (modular reachability analyser): **File > Export as > Maria (.pn)** writes places with an empty token type, capacities as `(0..n)` and transitions with `in`/`out` blocks.
+- [PEP](https://theo.informatik.uni-rostock.de/theo-forschung/tools/pep/) low-level nets: **File > Export as > PEP low-level net (.ll_net)** writes the `PL`, `TR`, `TP` and `PT` blocks with positions and arc weights.
+- [MC-Kit](https://theo.informatik.uni-rostock.de/theo-forschung/tools/) (model checking kit) reads PEP nets and works on 1-safe nets: **File > Export as > MC-Kit (PEP net, 1-safe)** writes the same file and refuses nets with an initial marking or an arc weight above 1.
+
+For all five, read arcs become a consume/produce pair of the same weight; inhibitor, reset and equal arcs are refused; modifier arcs, times, rates and sounds are dropped. INA and PROD files carry no "Exported from Donwinne" comment, as neither format has a comment syntax.
+
+Charlie reads ANDL, so **File > Export as > ANDL** serves it.
+
 ## APNN
 
 APNN (abstract Petri net notation) is the format of the APNN toolbox, also exported by Snoopy. **File > Export as > APNN** writes place/transition, extended, timed, stochastic and music nets with all arc types except modifier arcs, place capacities, constants and, for stochastic nets, the rate functions (user functions are expanded in place). Stochastic nets may only contain stochastic transitions.
@@ -239,7 +259,7 @@ APNN (abstract Petri net notation) is the format of the APNN toolbox, also expor
 
 ## SBML
 
-SBML (Systems Biology Markup Language) is the standard for biochemical models. **File > Export as > SBML** writes SBML Level 2 Version 4 for stochastic, continuous and hybrid nets (and place/transition and extended nets through the library):
+SBML (Systems Biology Markup Language) is the standard for biochemical models. **File > Export as > SBML Level 2 Version 4** (or **SBML Level 2 Version 3**, for tools that only read the older version; the model is the same) writes SBML for stochastic, continuous and hybrid nets (and place/transition and extended nets through the library):
 
 - one compartment; places become species, constants parameters, transitions reactions (input places reactants, output places products, read and modifier arcs modifiers);
 - rates become kinetic laws in MathML, with `MassAction(k)` expanded to $k \cdot P_1^{w_1} \cdot P_2^{w_2} \cdots$;
@@ -324,6 +344,6 @@ The **Reachability graph** dialog (and the **Concurrent reachability graph** dia
 Every file Donwinne exports says where it came from:
 
 - **Pictures show it.** SVG and PNG images of the net, of reachability graphs and of plots have a small grey *Exported from Donwinne* in a strip below the drawing, so it never covers part of the net. Prints carry it too (in the browser it is part of the printed drawing; in the desktop app it is printed in the bottom corner), and TikZ pictures end with it as a small grey label.
-- **Other files carry it as metadata**, written so the file still opens in the tools it is meant for: an XML comment `<!-- Exported from Donwinne -->` after the XML declaration in Snoopy, PNML, SBML and SVG files; a first-line comment in ANDL, CANDL and PRISM (`//`), LoLA (`{ … }`), TINA, CSV and DNF (`#`), APNN and TikZ (`%`) and GraphViz (`//`); and `tEXt` chunks (*Software: Donwinne 0.4.3*, *Comment: Exported from Donwinne*) in PNG files. The text report of **Net properties** starts with the line *Exported from Donwinne*.
+- **Other files carry it as metadata**, written so the file still opens in the tools it is meant for: an XML comment `<!-- Exported from Donwinne -->` after the XML declaration in Snoopy, PNML, SBML and SVG files; a first-line comment in ANDL, CANDL and PRISM (`//`), LoLA (`{ … }`), TINA, CSV and DNF (`#`), Maria (`//`), PEP and MC-Kit (`%`), APNN and TikZ (`%`) and GraphViz (`//`); and `tEXt` chunks (*Software: Donwinne 0.4.3*, *Comment: Exported from Donwinne*) in PNG files. The text report of **Net properties** starts with the line *Exported from Donwinne*.
 
 Donwinne's own importers skip these comments, so an exported file opens again unchanged. Saving a model (**Save**, `.pns.json`) is not an export and adds nothing.

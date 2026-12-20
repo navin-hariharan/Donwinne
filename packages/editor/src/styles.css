@@ -878,6 +878,45 @@ kbd {
   line-height: 1.4;
 }
 
+/* The first start's edition choice (macOS and Linux). */
+.edition-choices {
+  display: grid;
+  gap: 10px;
+}
+
+.edition-choices button {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  padding: 12px 14px;
+  text-align: left;
+  white-space: normal;
+}
+
+/* Production edition with a model of a hidden class open: read-only, with a switch to Experimental. */
+.readonly-banner {
+  position: fixed;
+  left: 50%;
+  /* Below the top bar, clear of the toasts and the bottom panel. */
+  top: 58px;
+  transform: translateX(-50%);
+  z-index: 90;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  max-width: min(560px, calc(100vw - 32px));
+  padding: 10px 12px 10px 14px;
+  background: var(--panel);
+  color: var(--ink);
+  border: 1px solid var(--accent, var(--border));
+  border-radius: 8px;
+  box-shadow: var(--shadow);
+  font-size: 13px;
+  line-height: 1.4;
+}
+
 .update-banner.error {
   border-color: var(--error);
 }

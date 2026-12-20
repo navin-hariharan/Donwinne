@@ -41,6 +41,7 @@ import {
 } from "./store";
 import { ARC_KIND_INFO, Icon } from "./Toolbar";
 import { NODE_COLORS } from "./ContextMenu";
+import { classInEdition } from "./edition";
 import { playNote, NOTE_NAMES, INSTRUMENTS } from "./music";
 
 function Field({
@@ -85,6 +86,7 @@ export function PropertiesPanel() {
   const net = useStore((s) => s.net);
   const selection = useStore((s) => s.selection);
   const mode = useStore((s) => s.mode);
+  const edition = useStore((s) => s.edition);
   const readOnly = mode === "simulate";
 
   if (selection.length > 1) {
@@ -684,7 +686,7 @@ export function PropertiesPanel() {
             value={net.netClass}
             onChange={(e) => setNetClass(e.target.value as NetClass)}
           >
-            {(Object.keys(NET_CLASS_LABELS) as NetClass[]).map((c) => (
+            {(Object.keys(NET_CLASS_LABELS) as NetClass[]).filter((c) => c === net.netClass || classInEdition(c, edition)).map((c) => (
               <option key={c} value={c}>
                 {NET_CLASS_LABELS[c]}
               </option>

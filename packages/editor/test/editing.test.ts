@@ -17,6 +17,7 @@ function chain() {
 
 describe("editing", () => {
   it("keeps fault tree connections when copying and pasting", () => {
+    useStore.setState({ edition: "experimental" }); // fault trees are part of the Experimental edition
     loadNet(emptyNet("faultTree"), null);
     const gate = addFTNode("and", 0, 0);
     const a = addFTNode("basic", -50, 100);

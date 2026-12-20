@@ -43,7 +43,7 @@ For what the different kinds of net mean, see [Net classes](net-classes.md). For
 | 7 | Status bar and zoom | Hints for the current tool, the pointer's coordinates and the zoom level. |
 | 8 | Overview map | A small map of the whole page; click or drag in it to move the view. |
 
-When you start the app with nothing open, the **Create a new model** dialog appears. It shows every kind of model grouped as *Petri nets*, *Time and rates*, *Coloured with rates*, *Fuzzy*, *Ambient (Konios)*, *Special* and *Reliability*, each with a one-line description. Under **Or start from** you can open the ambient building blocks, open a file (Donwinne, Snoopy, PNML or ANDL) or load one of the examples.
+When you start the app with nothing open, the **Create a new model** dialog appears. It shows every kind of model grouped as *Petri nets*, *Time and rates*, *Coloured with rates*, *Fuzzy*, *Ambient*, *Special* and *Reliability*, each with a one-line description. Under **Or start from** you can open the ambient building blocks, open a file (Donwinne, Snoopy, PNML or ANDL) or load one of the examples.
 
 ## Menus
 
@@ -54,7 +54,7 @@ On a desktop-sized window the menus sit in the menu bar. On narrower screens a *
 | Item | Shortcut | What it does |
 | --- | --- | --- |
 | New… | Ctrl+N | Opens the **Create a new model** dialog. Its top row has **Open…**, **Examples** and up to five recent files; pressing Enter creates a place/transition net straight away. |
-| New APN from building blocks… | | Opens the ambient building blocks dialog (see [Ambient Petri nets](ambient-petri-nets.md)). |
+| New APN from building blocks… | | Experimental edition only. Opens the ambient building blocks dialog (see [Ambient Petri nets](ambient-petri-nets.md)). |
 | Open… | Ctrl+O | Opens any file Donwinne can read: its own `.pns.json`, Snoopy files, PNML, ANDL / CANDL and the other formats under [File formats](file-formats.md). |
 | Save | Ctrl+S | Saves to the current file, or asks for a name the first time. |
 | Save as… | Ctrl+Shift+S | Saves under a new name. The suggested name is `<net name>.pns.json`. |
@@ -120,12 +120,13 @@ The Analyse menu depends on the net class.
 | Fault tree analysis… | Fault trees | [Analysis](analysis.md#fault-tree-analysis) |
 | Check the model | Always | Opens the **Problems** tab. |
 
-For APNs and T-APNs the menu starts with an **Ambient (Konios)** group: Play the step token game (S), Concurrent reachability graph…, APN properties…, Model checking (CTL)…, Construct T-APN (APNs only), Check equivalence…, Building blocks…, Compose steps… (APNs only) and Framework pipeline (APN → T-APN → slice)… (see [Slicing and the framework](slicing.md#the-framework-pipeline)). In a T-APN that was not constructed in this session, **Check equivalence…** is greyed out with the hint "Open the APN and check equivalence there". These are described in [Ambient Petri nets](ambient-petri-nets.md).
+For APNs and T-APNs the menu starts with an **Ambient** group: Play the step token game (S), Concurrent reachability graph…, APN properties…, Model checking (CTL)…, Construct T-APN (APNs only), Check equivalence…, Building blocks…, Compose steps… (APNs only) and Framework pipeline (APN → T-APN → slice)… (see [Slicing and the framework](slicing.md#the-framework-pipeline)). In a T-APN that was not constructed in this session, **Check equivalence…** is greyed out with the hint "Open the APN and check equivalence there". These are described in [Ambient Petri nets](ambient-petri-nets.md).
 
 ### Help
 
 - **Docs (search everything)…** (F1) opens this documentation inside the app, with a search over every section. See [Using these docs](getting-started.md#using-these-docs).
 - **Quick guide and shortcuts** (?) opens the **Quick guide** dialog: short instructions for drawing, touch screens, running nets and ambient nets, and a table of shortcuts.
+- **Edition** switches between **Production** and **Experimental**. Production keeps place/transition, extended, coloured, timed, stochastic, continuous and hybrid nets (the **Petri nets** and **Time and rates** groups of the new-model dialog) and hides the other groups (coloured with rates, fuzzy, ambient, special and reliability) with the ambient building blocks and analyses. Experimental shows everything. In Production, a model of a hidden class still opens, read-only: it can be viewed, exported and printed, but not edited or simulated, and a note at the bottom offers **Switch to Experimental**. The choice is remembered, and in the desktop app it also decides where updates come from: Production installs releases built from `main`, Experimental installs pre-releases built from `experimental`. The Windows installer asks for the edition; on macOS and Linux the app asks once on its first start.
 - **About** shows the version and licence.
 
 ![The Quick guide dialog](assets/images/help.png)
@@ -497,10 +498,10 @@ Models are always stored on your own device: in files you save, and in the brows
 
 The desktop app is the same editor in its own window, with native menus and file dialogs:
 
-- **File:** New…, New APN from Building Blocks…, Open…, Open Recent (macOS), Save, Save As…, Import (Snoopy, PNML, ANDL)…, Export As (Snoopy File…, PNML…, ANDL…, CANDL…, LoLA…, TINA…, APNN…, PRISM…, SBML…, Declarations as CSV…, Minimal Cut Sets (DNF)…, LaTeX (TikZ)…, SVG Image…, PNG Image…), Print… and Quit.
+- **File:** New…, New APN from Building Blocks…, Open…, Open Recent (macOS), Save, Save As…, Import (Snoopy, PNML, ANDL)…, Export As (Snoopy File…, PNML…, ANDL…, CANDL…, LoLA…, TINA…, INA…, Maria…, PEP Low-Level Net…, MC-Kit (PEP Net)…, PROD…, APNN…, PRISM…, SBML Level 2 Version 3…, SBML Level 2 Version 4…, Declarations as CSV…, Minimal Cut Sets (DNF)… (Experimental), LaTeX (TikZ)…, SVG Image…, PNG Image…), Print… and Quit.
 - **Edit:** Undo, Redo, Cut, Copy, Paste, Duplicate, Delete, Select All, Find…, Group into Subnet and Auto Layout.
 - **View:** Zoom In, Zoom Out, Zoom to Fit, Overview Map, Element Table and Hierarchy, developer tools and full screen.
-- **Analyse:** Token Game, Reachability Graph…, Net Properties and Invariants…, Model Checking (CTL)…, Slice the Net…, Unfold to an Uncoloured Net, and an **Ambient (Konios)** submenu (with Framework Pipeline…).
-- **Help:** Docs (F1), Quick Guide and About Donwinne.
+- **Analyse:** Token Game, Reachability Graph…, Net Properties and Invariants…, Model Checking (CTL)…, Slice the Net…, Unfold to an Uncoloured Net, and, in the Experimental edition, an **Ambient** submenu (with Framework Pipeline…).
+- **Help:** Docs (F1), Quick Guide, Edition (Production or Experimental), Check for Updates…, Install Updates Automatically and About Donwinne.
 
 The desktop app opens `.pns.json` files and the Snoopy, PNML, ANDL and CANDL extensions from your file manager, asks before closing a window with unsaved changes, and has a minimum window size of 640 × 540. Printing prints the canvas directly instead of opening a separate window.
