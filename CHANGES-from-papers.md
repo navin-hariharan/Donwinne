@@ -421,4 +421,4 @@ Benchmarks on one development machine: 1,352,078 markings of a token ring in 2.1
 - `editions` (1): the classes of each edition.
 - `deploy-config`: releases from `main` only; one release workflow and update channel for both editions; the desktop app keeps the edition for its menus and starts in Production.
 
-**Checked:** 1875 tests in 63 files pass (1627 before), typecheck clean.
+**Checked:** 1875 tests in 64 files pass (1627 before), typecheck clean.

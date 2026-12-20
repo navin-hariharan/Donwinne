@@ -419,7 +419,7 @@ Node environment (the editor's tests drive the store and its logic without a bro
 `pnpm typecheck` checks the sources, the tests, the benchmarks and the scripts ([tsconfig.test.json](../tsconfig.test.json))
 and the desktop app.
 
-The full suite has **63 test files and 1875 tests**, and takes under a minute.
+The full suite has **64 test files and 1875 tests**, and takes under a minute.
 
 ### What the tests cover
 

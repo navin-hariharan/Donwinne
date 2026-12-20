@@ -642,7 +642,7 @@ The full list, with touch gestures, is in [docs/editor.md#keyboard-shortcuts](do
 ## Testing
 
 ```sh
-pnpm test          # 1875 tests in 63 files
+pnpm test          # 1875 tests in 64 files
 pnpm typecheck     # sources, tests and the desktop app
 pnpm test:deploy   # builds the web and desktop apps and checks them in a browser and in Electron
 pnpm bench         # state-space benchmarks

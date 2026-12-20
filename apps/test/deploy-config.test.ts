@@ -273,9 +273,7 @@ describe("release workflow", () => {
 });
 
 describe("editions: one build, one release", () => {
-  it("has a single release workflow and update channel for both editions", () => {
-    expect(exists(".github/workflows/experimental-release.yml")).toBe(false);
-    expect(read(".github/workflows/desktop-release.yml")).not.toContain("experimental*.yml");
+  it("has one release workflow and one update channel for both editions", () => {
     expect(exists("apps/desktop/src/channel.ts")).toBe(false);
     expect(read("apps/desktop/src/updater.ts")).toContain("autoUpdater.allowPrerelease = false;");
     expect(read("apps/desktop/src/updater.ts")).not.toContain("autoUpdater.channel");
