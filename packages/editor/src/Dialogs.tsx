@@ -217,7 +217,7 @@ function NewNetDialog() {
             </div>
           </section>
         ))}
-        {edition === "experimental" && (
+        {classInEdition("apn", edition) && (
           <section>
             <h3>Or start from</h3>
             <div className="gallery-row">

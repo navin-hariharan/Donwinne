@@ -1361,7 +1361,7 @@ export { timedEnabled };
 // ---------- edition ----------
 
 /**
- * In the Production edition, a model of a class the edition hides (a fault tree, an ambient net…) opens
+ * In the Production edition, a model of a class the edition hides (a fault tree, a fuzzy net…) opens
  * read-only: it can be viewed, exported and printed, but not edited, simulated or changed to another class.
  */
 export function readOnly(s: Pick<State, "edition" | "net"> = get()): boolean {
@@ -1393,5 +1393,5 @@ export function setEdition(edition: Edition) {
   set({ edition });
   const netClass = get().net.netClass;
   if (edition === "production" && !classInEdition(netClass, edition)) toast(`Production edition. This ${NET_CLASS_LABELS[netClass]} model is read-only here.`);
-  else toast(edition === "production" ? "Production edition: Petri nets, and time and rates" : "Experimental edition: every net class and tool");
+  else toast(edition === "production" ? "Production edition: Petri nets, time and rates, and ambient nets" : "Experimental edition: every net class and tool");
 }

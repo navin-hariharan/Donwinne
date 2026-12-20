@@ -5,9 +5,9 @@ import type { NetClass } from "@pns/core";
 import { PRODUCTION_CLASSES, classInEdition } from "../../packages/editor/src/edition";
 
 describe("net classes per edition", () => {
-  it("Production offers the Petri net and time-and-rates classes, Experimental everything", () => {
-    expect([...PRODUCTION_CLASSES].sort()).toEqual(["coloured", "continuous", "hybrid", "pt", "stochastic", "timed", "xpt"]);
-    const hidden: NetClass[] = ["colouredStochastic", "fuzzyHybrid", "apn", "tapn", "modulo", "music", "freestyle", "faultTree", "extendedFaultTree"];
+  it("Production offers the Petri net, time-and-rates and ambient classes, Experimental everything", () => {
+    expect([...PRODUCTION_CLASSES].sort()).toEqual(["apn", "coloured", "continuous", "hybrid", "pt", "stochastic", "tapn", "timed", "xpt"]);
+    const hidden: NetClass[] = ["colouredStochastic", "fuzzyHybrid", "modulo", "music", "freestyle", "faultTree", "extendedFaultTree"];
     for (const c of hidden) {
       expect(classInEdition(c, "production"), c).toBe(false);
       expect(classInEdition(c, "experimental"), c).toBe(true);

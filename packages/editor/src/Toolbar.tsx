@@ -425,7 +425,7 @@ function FileItems({ close }: { close: () => void }) {
   return (
     <>
       <Item close={close} onClick={() => useStore.setState({ dialog: "new" })} kbd={`${MOD}N`}>New…</Item>
-      {edition === "experimental" && <Item close={close} onClick={() => openAmbientDialog("blocks")}>New APN from building blocks…</Item>}
+      <Item close={close} onClick={() => openAmbientDialog("blocks")}>New APN from building blocks…</Item>
       <Item close={close} onClick={cmdOpen} kbd={`${MOD}O`}>Open…</Item>
       <Item close={close} onClick={() => cmdSave()} kbd={`${MOD}S`}>Save</Item>
       <Item close={close} onClick={() => cmdSave(true)} kbd={`${MOD}⇧S`}>Save as…</Item>
@@ -530,7 +530,6 @@ function AnalyseItems({ close }: { close: () => void }) {
   const editing = mode === "edit";
   const ambient = isAmbient(netClass);
   const hasSource = useAmbient((s) => !!s.construction);
-  const experimental = useStore((s) => s.edition) === "experimental";
   return (
     <>
       {ambient && (
@@ -565,7 +564,7 @@ function AnalyseItems({ close }: { close: () => void }) {
           {isColoured(netClass) && <Item close={close} onClick={() => void cmdUnfold()}>Unfold to an uncoloured net</Item>}
           {!ambient && <Item close={close} onClick={() => cmdTransform("reverse")} title="Open the net with every arc pointing the other way">Open the reversed net</Item>}
           {(netClass === "pt" || netClass === "xpt") && <Item close={close} onClick={() => cmdTransform("dual")} title="Open the net with places and transitions swapped">Open the dual net</Item>}
-          {netClass === "coloured" && experimental && (
+          {netClass === "coloured" && (
             <Item close={close} onClick={() => setNetClass("apn")} disabled={!editing} title="Read this coloured net as an Ambient Petri net, with step semantics">
               Treat as an APN (ambient net)
             </Item>

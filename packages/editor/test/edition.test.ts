@@ -1,4 +1,4 @@
-// Help > Edition in the editor: Production keeps the Petri net and time-and-rates classes, Experimental
+// Help > Edition in the editor: Production keeps the Petri net, time-and-rates and ambient classes, Experimental
 // offers everything. Models of any class still open in either edition; in Production, those of hidden
 // classes are read-only.
 import { beforeEach, describe, expect, it } from "vitest";
@@ -24,8 +24,11 @@ describe("editions", () => {
     expect(useStore.getState().net.netClass).toBe("pt");
     expect(useStore.getState().toast?.text).toMatch(/Experimental edition/);
     loadNet(emptyNet("coloured"), null);
-    setNetClass("apn");
+    setNetClass("colouredStochastic");
     expect(useStore.getState().net.netClass).toBe("coloured");
+    setNetClass("apn"); // ambient nets are in Production
+    expect(useStore.getState().net.netClass).toBe("apn");
+    loadNet(emptyNet("coloured"), null);
     setNetClass("stochastic");
     expect(useStore.getState().net.netClass).toBe("stochastic");
   });
@@ -82,6 +85,6 @@ describe("editions", () => {
     const shown = EXAMPLES.filter((ex) => classInEdition(exampleClass(ex), "production"));
     expect(shown.length).toBeGreaterThan(3);
     expect(shown.every((ex) => classInEdition(ex.net.netClass, "production"))).toBe(true);
-    expect(EXAMPLES.filter((ex) => !classInEdition(exampleClass(ex), "production")).map((ex) => exampleClass(ex))).toEqual(expect.arrayContaining(["apn", "faultTree", "music"]));
+    expect(EXAMPLES.filter((ex) => !classInEdition(exampleClass(ex), "production")).map((ex) => exampleClass(ex))).toEqual(expect.arrayContaining(["faultTree", "music"]));
   });
 });

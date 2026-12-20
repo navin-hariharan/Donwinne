@@ -468,7 +468,7 @@ function item(label: string, command: MenuCommand, accelerator?: string): MenuIt
 }
 
 function buildMenu(): Menu {
-  // Production shows the Petri net and time-and-rates tools; Experimental everything (Help > Edition).
+  // Production shows the Petri net, time-and-rates and ambient tools; Experimental everything (Help > Edition).
   const experimental = edition() === "experimental";
   const template: MenuItemConstructorOptions[] = [];
   if (isMac) template.push({ role: "appMenu" });
@@ -477,7 +477,7 @@ function buildMenu(): Menu {
     label: "&File",
     submenu: [
       item("New…", "new", "CmdOrCtrl+N"),
-      ...(experimental ? [item("New APN from Building Blocks…", "ambient:blocks")] : []),
+      item("New APN from Building Blocks…", "ambient:blocks"),
       item("Open…", "open", "CmdOrCtrl+O"),
       ...(isMac ? [{ role: "recentDocuments" as const, submenu: [{ role: "clearRecentDocuments" as const }] }] : []),
       { type: "separator" },
@@ -551,29 +551,27 @@ function buildMenu(): Menu {
     ],
   });
 
-  // The ambient tools belong to the Experimental edition.
-  const ambientMenu: MenuItemConstructorOptions[] = experimental
-    ? [
+  // The ambient tools are in both editions.
+  const ambientMenu: MenuItemConstructorOptions[] = [
+    { type: "separator" },
+    {
+      label: "Ambient",
+      submenu: [
+        item("Step Token Game", "simulate"),
+        item("Concurrent Reachability Graph…", "ambient:crg"),
+        item("APN Properties…", "ambient:props"),
+        item("Model Checking (CTL)…", "ctl"),
         { type: "separator" },
-        {
-          label: "Ambient",
-          submenu: [
-            item("Step Token Game", "simulate"),
-            item("Concurrent Reachability Graph…", "ambient:crg"),
-            item("APN Properties…", "ambient:props"),
-            item("Model Checking (CTL)…", "ctl"),
-            { type: "separator" },
-            item("Construct T-APN", "ambient:construct"),
-            item("Check Equivalence…", "ambient:equivalence"),
-            { type: "separator" },
-            item("Building Blocks…", "ambient:blocks"),
-            item("Compose Steps…", "ambient:compose"),
-            { type: "separator" },
-            item("Framework Pipeline (APN → T-APN → Slice)…", "framework"),
-          ],
-        },
-      ]
-    : [];
+        item("Construct T-APN", "ambient:construct"),
+        item("Check Equivalence…", "ambient:equivalence"),
+        { type: "separator" },
+        item("Building Blocks…", "ambient:blocks"),
+        item("Compose Steps…", "ambient:compose"),
+        { type: "separator" },
+        item("Framework Pipeline (APN → T-APN → Slice)…", "framework"),
+      ],
+    },
+  ];
 
   template.push({
     label: "&Analyse",

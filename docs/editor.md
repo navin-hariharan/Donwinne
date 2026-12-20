@@ -54,7 +54,7 @@ On a desktop-sized window the menus sit in the menu bar. On narrower screens a *
 | Item | Shortcut | What it does |
 | --- | --- | --- |
 | New… | Ctrl+N | Opens the **Create a new model** dialog. Its top row has **Open…**, **Examples** and up to five recent files; pressing Enter creates a place/transition net straight away. |
-| New APN from building blocks… | | Experimental edition only. Opens the ambient building blocks dialog (see [Ambient Petri nets](ambient-petri-nets.md)). |
+| New APN from building blocks… | | Opens the ambient building blocks dialog (see [Ambient Petri nets](ambient-petri-nets.md)). |
 | Open… | Ctrl+O | Opens any file Donwinne can read: its own `.pns.json`, Snoopy files, PNML, ANDL / CANDL and the other formats under [File formats](file-formats.md). |
 | Save | Ctrl+S | Saves to the current file, or asks for a name the first time. |
 | Save as… | Ctrl+Shift+S | Saves under a new name. The suggested name is `<net name>.pns.json`. |
@@ -126,7 +126,7 @@ For APNs and T-APNs the menu starts with an **Ambient** group: Play the step tok
 
 - **Docs (search everything)…** (F1) opens this documentation inside the app, with a search over every section. See [Using these docs](getting-started.md#using-these-docs).
 - **Quick guide and shortcuts** (?) opens the **Quick guide** dialog: short instructions for drawing, touch screens, running nets and ambient nets, and a table of shortcuts.
-- **Edition** switches between **Production** and **Experimental**. Production keeps place/transition, extended, coloured, timed, stochastic, continuous and hybrid nets (the **Petri nets** and **Time and rates** groups of the new-model dialog) and hides the other groups (coloured with rates, fuzzy, ambient, special and reliability) with the ambient building blocks and analyses. Experimental shows everything. In Production, a model of a hidden class still opens, read-only: it can be viewed, exported and printed, but not edited or simulated, and a note at the bottom offers **Switch to Experimental**. The choice is remembered; a new install starts in Production. Both editions are the same app with the same updates.
+- **Edition** switches between **Production** and **Experimental**. Production keeps place/transition, extended, coloured, timed, stochastic, continuous and hybrid nets and ambient nets (the **Petri nets**, **Time and rates** and **Ambient** groups of the new-model dialog, with the ambient building blocks and analyses) and hides the other groups (coloured with rates, fuzzy, special and reliability). Experimental shows everything. In Production, a model of a hidden class still opens, read-only: it can be viewed, exported and printed, but not edited or simulated, and a note at the bottom offers **Switch to Experimental**. The choice is remembered; a new install starts in Production. Both editions are the same app with the same updates.
 - **About** shows the version and licence.
 
 ![The Quick guide dialog](assets/images/help.png)
@@ -501,7 +501,7 @@ The desktop app is the same editor in its own window, with native menus and file
 - **File:** New…, New APN from Building Blocks…, Open…, Open Recent (macOS), Save, Save As…, Import (Snoopy, PNML, ANDL)…, Export As (Snoopy File…, PNML…, ANDL…, CANDL…, LoLA…, TINA…, INA…, Maria…, PEP Low-Level Net…, MC-Kit (PEP Net)…, PROD…, APNN…, PRISM…, SBML Level 2 Version 3…, SBML Level 2 Version 4…, Declarations as CSV…, Minimal Cut Sets (DNF)… (Experimental), LaTeX (TikZ)…, SVG Image…, PNG Image…), Print… and Quit.
 - **Edit:** Undo, Redo, Cut, Copy, Paste, Duplicate, Delete, Select All, Find…, Group into Subnet and Auto Layout.
 - **View:** Zoom In, Zoom Out, Zoom to Fit, Overview Map, Element Table and Hierarchy, developer tools and full screen.
-- **Analyse:** Token Game, Reachability Graph…, Net Properties and Invariants…, Model Checking (CTL)…, Slice the Net…, Unfold to an Uncoloured Net, and, in the Experimental edition, an **Ambient** submenu (with Framework Pipeline…).
+- **Analyse:** Token Game, Reachability Graph…, Net Properties and Invariants…, Model Checking (CTL)…, Slice the Net…, Unfold to an Uncoloured Net, and an **Ambient** submenu (with Framework Pipeline…).
 - **Help:** Docs (F1), Quick Guide, Edition (Production or Experimental), Check for Updates…, Install Updates Automatically and About Donwinne.
 
 The desktop app opens `.pns.json` files and the Snoopy, PNML, ANDL and CANDL extensions from your file manager, asks before closing a window with unsaved changes, and has a minimum window size of 640 × 540. Printing prints the canvas directly instead of opening a separate window.

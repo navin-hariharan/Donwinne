@@ -569,8 +569,8 @@ banner. Under **Help** are **Check for Updates…** and **Install Updates Automa
 be asked first). macOS installs updates only into signed builds.
 
 **Help > Edition** switches between two editions of the same build. **Production** keeps
-place/transition, extended, coloured, timed, stochastic, continuous and hybrid nets and hides the
-other groups (coloured with rates, fuzzy, ambient, special and reliability); models of a hidden class
+place/transition, extended, coloured, timed, stochastic, continuous, hybrid and ambient nets and hides the
+other groups (coloured with rates, fuzzy, special and reliability); models of a hidden class
 open read-only, with a button to switch to Experimental. **Experimental** shows everything. Both
 editions get the same releases and updates, and a new install starts in Production. Details are in
 [apps/desktop/README.md](apps/desktop/README.md#updates).
