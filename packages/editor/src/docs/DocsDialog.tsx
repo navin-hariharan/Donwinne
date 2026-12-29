@@ -5,7 +5,7 @@ import React, { useCallback, useDeferredValue, useEffect, useLayoutEffect, useMe
 import { create } from "zustand";
 import { useStore } from "../store";
 import { Block, Inline } from "./markdown";
-import { DOC_PAGES, DocPage, LoadedDocs, SearchHit, assetUrl, loadDocs, queryTerms, resolveLink, searchDocs } from "./content";
+import { DOC_PAGES, DocPage, LoadedDocs, SearchHit, assetUrl, loadDocs, queryTerms, resolveLink, searchDocs, sectionUrl } from "./content";
 
 interface DocsState {
   page: string;
@@ -172,7 +172,7 @@ export function Blocks({ blocks, ctx }: { blocks: readonly Block[]; ctx: RenderC
                     onClick={(e) => {
                       e.preventDefault();
                       go(ctx.page, b.id);
-                      void navigator.clipboard?.writeText(`${location.origin}${location.pathname}#docs/${ctx.page}/${b.id}`).catch(() => undefined);
+                      void navigator.clipboard?.writeText(sectionUrl(ctx.page, b.id)).catch(() => undefined);
                     }}
                   >
                     #

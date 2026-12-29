@@ -3,6 +3,17 @@
 // Nodes are integers. 0 and 1 are the terminals. A node's children are always created before it,
 // so child ids are smaller than parent ids, which lets bottom-up passes run as simple loops.
 
+import { FTError } from "./structure";
+
+/** A diagram with more nodes than this takes too much memory: it can double with every event. */
+const MOST_NODES = 2_000_000;
+/** The results kept to save work are dropped at this number, long before a Map is full. */
+const MOST_KEPT = 5_000_000;
+
+function tooLarge(): FTError {
+  return new FTError(`The fault tree is too large for an exact analysis: its decision diagram has more than ${MOST_NODES.toLocaleString("en")} nodes`);
+}
+
 /** A reduced ordered BDD manager with a unique table and a memoised if-then-else. */
 export class Bdd {
   private vars: number[] = [];
@@ -10,6 +21,8 @@ export class Bdd {
   private his: number[] = [];
   private unique = new Map<string, number>();
   private iteCache = new Map<string, number>();
+  /** Room for one number per node; 0 and 1 keep their own value. */
+  private scratch = new Float64Array(2);
 
   /** Terminal nodes. */
   static readonly ZERO = 0;
@@ -44,6 +57,7 @@ export class Bdd {
     let id = this.unique.get(key);
     if (id === undefined) {
       id = this.vars.length;
+      if (id > MOST_NODES) throw tooLarge();
       this.vars.push(v);
       this.los.push(lo);
       this.his.push(hi);
@@ -69,6 +83,7 @@ export class Bdd {
     const v = Math.min(this.vars[f], this.vars[g], this.vars[h]);
     const cof = (x: number, b: boolean) => (this.vars[x] === v ? (b ? this.his[x] : this.los[x]) : x);
     const r = this.mk(v, this.ite(cof(f, false), cof(g, false), cof(h, false)), this.ite(cof(f, true), cof(g, true), cof(h, true)));
+    if (this.iteCache.size > MOST_KEPT) this.iteCache.clear();
     this.iteCache.set(key, r);
     return r;
   }
@@ -85,11 +100,13 @@ export class Bdd {
   xor(f: number, g: number): number {
     return this.ite(f, this.not(g), g);
   }
+  // From the last to the first: where the functions are single variables in their order, each then
+  // goes on top of the others instead of through all of them.
   andAll(fs: number[]): number {
-    return fs.reduce((a, b) => this.and(a, b), 1);
+    return fs.reduceRight((a, b) => this.and(b, a), 1);
   }
   orAll(fs: number[]): number {
-    return fs.reduce((a, b) => this.or(a, b), 0);
+    return fs.reduceRight((a, b) => this.or(b, a), 0);
   }
   /** At least k of the functions are true. */
   atLeast(k: number, fs: number[]): number {
@@ -136,15 +153,14 @@ export class Bdd {
    */
   probability(f: number, p: ArrayLike<number>, nodes = this.reachable(f)): number {
     if (f <= 1) return f;
-    const P = new Map<number, number>([
-      [0, 0],
-      [1, 1],
-    ]);
+    if (this.scratch.length < this.vars.length) this.scratch = new Float64Array(this.vars.length);
+    const P = this.scratch;
+    P[1] = 1;
     for (const x of nodes) {
       const q = p[this.vars[x]];
-      P.set(x, q * P.get(this.his[x])! + (1 - q) * P.get(this.los[x])!);
+      P[x] = q * P[this.his[x]] + (1 - q) * P[this.los[x]];
     }
-    return P.get(f)!;
+    return P[f];
   }
 
   /** Evaluate f for an assignment. */
@@ -194,7 +210,8 @@ export class Bdd {
    */
   minimalSolutions(f: number, z: Zdd, maxOrder = Infinity): number {
     const memo = new Map<string, number>();
-    const k0 = Math.min(maxOrder, this.varCount);
+    // Without a real limit there is nothing to count, and each node needs to be looked at only once.
+    const k0 = maxOrder < this.varCount ? maxOrder : Infinity;
     const rec = (x: number, k: number): number => {
       if (x === 0) return 0;
       if (x === 1) return 1;
@@ -246,6 +263,7 @@ export class Zdd {
     let id = this.unique.get(key);
     if (id === undefined) {
       id = this.vars.length;
+      if (id > MOST_NODES) throw tooLarge();
       this.vars.push(v);
       this.los.push(lo);
       this.his.push(hi);
@@ -272,8 +290,13 @@ export class Zdd {
     if (vf < vg) r = this.mk(vf, this.union(this.los[f], g), this.his[f]);
     else if (vg < vf) r = this.mk(vg, this.union(f, this.los[g]), this.his[g]);
     else r = this.mk(vf, this.union(this.los[f], this.los[g]), this.union(this.his[f], this.his[g]));
-    this.cache.set(key, r);
+    this.keep(key, r);
     return r;
+  }
+
+  private keep(key: string, r: number) {
+    if (this.cache.size > MOST_KEPT) this.cache.clear();
+    this.cache.set(key, r);
   }
 
   /** The sets of f that contain no set of g. */
@@ -296,23 +319,41 @@ export class Zdd {
         this.without(this.los[f], this.los[g]),
         this.without(this.without(this.his[f], this.los[g]), this.his[g]),
       );
-    this.cache.set(key, r);
+    this.keep(key, r);
     return r;
   }
 
   /** Number of sets in the family. */
   count(f: number): number {
-    const memo = new Map<number, number>();
+    return this.weigh(f, () => 1);
+  }
+
+  /** Sum over the sets of the family of the product of their variables' weights, without listing the sets. */
+  weigh(f: number, weight: (v: number) => number): number {
+    const memo = new Map<number, number>([
+      [0, 0],
+      [1, 1],
+    ]);
     const rec = (x: number): number => {
-      if (x <= 1) return x;
       let r = memo.get(x);
       if (r === undefined) {
-        r = rec(this.los[x]) + rec(this.his[x]);
+        r = rec(this.los[x]) + weight(this.vars[x]) * rec(this.his[x]);
         memo.set(x, r);
       }
       return r;
     };
     return rec(f);
+  }
+
+  /** Visit every set of the family with the product of its variables' weights. */
+  each(f: number, weight: (v: number) => number, visit: (product: number) => void): void {
+    const rec = (x: number, product: number) => {
+      if (x === 0) return;
+      if (x === 1) return visit(product);
+      rec(this.los[x], product);
+      rec(this.his[x], product * weight(this.vars[x]));
+    };
+    rec(f, 1);
   }
 
   /**

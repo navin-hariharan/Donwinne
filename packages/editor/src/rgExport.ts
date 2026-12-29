@@ -1,13 +1,15 @@
 // Saving a reachability graph: as a picture (SVG, PNG), as a GraphViz file to lay out or process
 // elsewhere, and as a table of states (CSV). Every file carries the "Exported from Donwinne" mark.
 
+import { csvCell } from "@pns/core";
+import { xmlSafe } from "@pns/io";
 import { Laid, RGEdge, RGNode, clip } from "./RGGraph";
 import { WATERMARK, WATERMARK_HEIGHT, markText, svgWatermark } from "./watermark";
 
 /** Graphs larger than this are too big to draw as a picture; DOT and CSV take any size. */
 export const RG_PICTURE_LIMIT = 1000;
 
-const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+const esc = (s: string) => xmlSafe(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 
 /** A standalone SVG of a laid out graph, in the light theme, with the watermark below it. */
 export function rgSvg(nodes: RGNode[], edges: RGEdge[], laid: Laid): string {
@@ -68,7 +70,7 @@ export function rgDot(nodes: RGNode[], edges: RGEdge[], title: string): string {
 
 /** A table of states: name, the marking of each place, whether it is dead, and its successors. */
 export function rgCsv(places: string[], states: { name: string; tokens: string[]; dead: boolean; next: string[] }[]): string {
-  const cell = (s: string) => (/[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s);
+  const cell = (s: string) => csvCell(s, ",");
   const rows = [["state", ...places, "dead", "successors"].map(cell).join(",")];
   for (const s of states) rows.push([s.name, ...s.tokens, s.dead ? "yes" : "no", s.next.join(" ")].map(cell).join(","));
   return markText("csv", rows.join("\n") + "\n");

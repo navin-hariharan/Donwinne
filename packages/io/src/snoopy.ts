@@ -35,17 +35,19 @@
 //    and Comment; coloured nets: one FunctionList with Return type, Function name, Parameter list
 //    ("type name, ..."), Function body), and the "Oberserver Class" metadata (sic; Name, Type =
 //    Place|Transition, Body, Comment, ColPNType). Observer metadata also appears in the real samples.
-//  * UNVERIFIED (no real file available): the exact cell contents Snoopy writes for coloured declarations
-//    and markings (reconstructed from the CANDL importer and the declaration dialogs), the encoding of
-//    music net sounds, fuzzy constant types, freestyle nets, the placement of border-node copies in
-//    hierarchical nets, the text of the Parameter attribute of functions, and how bool, string, union and
-//    subset colour sets fill their rows. These are marked "UNVERIFIED" below.
+//  * Verified against published coloured models (github.com/PetriNuts/MultilevelModelling) and the
+//    source (FlexBison/SP_CPN_Parser.yy, SP_CPN_ColorProcessing.cpp, SP_CPN_PlaceMultiSet.cpp): colour
+//    sets, colour expressions (see snoopy-colours.ts), coloured markings and arcs, rates by colour.
+//  * UNVERIFIED (no real file available): the encoding of music net sounds, freestyle nets, the
+//    placement of border-node copies in hierarchical nets, and the text of the Parameter attribute of
+//    functions. These are marked "UNVERIFIED" below.
 
 import {
   Arc,
   ArcKind,
   ColourSetDecl,
   ConstantDecl,
+  ExprError,
   FTEdge,
   FunctionDecl,
   FTNode,
@@ -61,12 +63,18 @@ import {
   VariableDecl,
   defaultTransitionKind,
   isColoured,
+  isContinuousPlace,
   isFaultTree,
   isFuzzy,
+  isInfinite,
+  parse,
   timeBase,
 } from "@pns/core";
+import { ColourReader, ColourWriter, typedParams } from "./colour-files";
 import { SOUND_INSTRUMENTS, checkStructure } from "./native";
-import { functionSignature, splitParams } from "./text-common";
+import { colourScope, colourText, functionSignature, withDots } from "./snoopy-colours";
+import { RateInput, fromSnoopyRate, rateInputs } from "./snoopy-rates";
+import { PLAIN, evalNumber, numberEvaluator, printExpr, scheduleParts, scheduleText, splitParams, splitTop, weightOf, withModifierArcs } from "./text-common";
 import { DomParserOption, XNode, attr, kid, kids, local, parseXml } from "./xml";
 
 // ---------------------------------------------------------------------------------------------
@@ -159,7 +167,7 @@ function withAmbientMarker(net: Net): string {
 function readAmbientMarker(net: Net): void {
   const match = AMBIENT_MARKER.exec(net.comment ?? "");
   if (!match || !isColoured(net.netClass)) return;
-  let m: AmbientMarker;
+  let m: Partial<AmbientMarker>;
   try {
     m = JSON.parse(match[1]);
   } catch {
@@ -170,11 +178,11 @@ function readAmbientMarker(net: Net): void {
   const rest = net.comment!.slice(0, match.index);
   if (rest) net.comment = rest;
   else delete net.comment;
-  const gluing = new Set(m.gluing ?? []);
+  const gluing = new Set(Array.isArray(m.gluing) ? m.gluing : []);
   for (const p of net.places) if (gluing.has(p.name)) p.gluing = true;
   for (const [name, of] of Object.entries(m.complements ?? {})) {
     const cs = net.declarations.colourSets.find((c) => c.name === name);
-    if (cs) cs.complementOf = of;
+    if (cs && typeof of === "string") cs.complementOf = of;
   }
 }
 
@@ -236,6 +244,8 @@ interface ColList {
   labels: string[];
   rows: string[][];
   activeRow: number;
+  /** Coloured nets keep their value sets side by side: which one is in use. */
+  activeCol: number;
 }
 
 interface Element {
@@ -308,7 +318,7 @@ function readColList(n: XNode): ColList {
     kids(r, "colList_col").map(cdata),
   );
   const activeRow = numAttr(cl, "active_row") ?? 0;
-  return { labels, rows, activeRow: activeRow < rows.length ? activeRow : 0 };
+  return { labels, rows, activeRow: activeRow < rows.length ? activeRow : 0, activeCol: numAttr(cl, "active_col") ?? 0 };
 }
 
 function readElement(n: XNode, cls: string): Element {
@@ -364,12 +374,6 @@ function hexToRgb(c: string | undefined): string | undefined {
   return undefined;
 }
 
-/** Snoopy's "oo" / "w" / "inf" / "?" infinity spellings. */
-function normInfinity(s: string): string {
-  const t = s.trim();
-  return /^(oo|w|inf|infinity|\?|_?SimEnd)$/i.test(t) && !/SimEnd/.test(t) ? "inf" : t;
-}
-
 const PLACE_CLASSES = new Set(["Place", "Place, Continuous", "Discrete Place", "Continuous Place"]);
 const TRANSITION_CLASSES: Record<string, TransitionKind | "plain"> = {
   Transition: "plain",
@@ -389,6 +393,8 @@ const ARC_CLASSES: Record<string, ArcKind> = {
   "Equal Edge": "equal",
   "Modifier Edge": "modifier",
   "Self-modifying arc": "normal",
+  // Modulo nets only: adds its multiplicity to the place, whichever way it is drawn.
+  "Undirected Edge": "normal",
 };
 const FT_CLASSES: Record<string, FTNodeType> = {
   "Top Event": "top",
@@ -443,6 +449,11 @@ class SnoopyImporter {
   private byGraphic = new Map<string, string>();
   /** Snoopy node graphic id -> Snoopy node data id. */
   private graphicData = new Map<string, string>();
+  /** Graphics of the further copies of a logical transition, which are one transition here. */
+  private joined = new Set<string>();
+  private joinedNames: string[] = [];
+  private placesById = new Map<string, Place>();
+  private reader: ColourReader;
   /** Subnet number -> our coarse node id. */
   private coarseByNet = new Map<number, string>();
   private pendingParent: [{ parent?: string }, number][] = [];
@@ -465,6 +476,7 @@ class SnoopyImporter {
       declarations: { colourSets: [], variables: [], constants: [] },
     };
     if (isFaultTree(netClass)) this.net.faultTree = { nodes: [], edges: [] };
+    this.reader = new ColourReader(this.net, (w) => this.warn(w));
   }
 
   warn(w: string) {
@@ -502,7 +514,11 @@ class SnoopyImporter {
     if (isFaultTree(this.netClass)) this.readFaultTree();
     else {
       for (const n of this.nodes) this.readNode(n);
+      for (const p of this.net.places) this.placesById.set(p.id, p);
       for (const e of this.edges) this.readEdge(e);
+      this.readRates();
+      if (this.joinedNames.length)
+        this.warn(`Logical transitions are drawn once here: the copies of ${this.joinedNames.map((n) => `"${n}"`).join(", ")} were joined, with all their arcs.`);
     }
     for (const [obj, net] of this.pendingParent) {
       if (net === 1) continue;
@@ -544,26 +560,31 @@ class SnoopyImporter {
   }
 
   /**
-   * One copy per graphic for logical nodes; otherwise the graphic in the node's own net is the node
-   * and graphics in other nets (border copies in subnets) map to it.
+   * One copy per graphic for logical places; otherwise the graphic in the node's own net is the
+   * node and all others map to it: border copies in subnets, and the copies of a logical transition,
+   * which would be transitions of their own here.
    */
-  private copiesOf(e: Element): { g: Graphic | undefined; net: number }[] {
+  private copiesOf(e: Element, logical: boolean): { g: Graphic | undefined; net: number }[] {
     const gs = e.graphics;
     if (!gs.length) return [{ g: undefined, net: e.net }];
-    const logical = e.logic || val(e, "Logic")?.trim() === "1";
     if (logical) return gs.map((g) => ({ g, net: g.net }));
     const home = gs.find((g) => g.net === e.net) ?? gs[0];
     return [{ g: home, net: e.net }];
   }
 
-  private register<T extends Place | Transition>(e: Element, prefix: string, make: (id: string, g: Graphic | undefined) => T): T[] {
-    const copies = this.copiesOf(e);
+  private register<T extends Place | Transition>(e: Element, prefix: "p" | "t", make: (id: string, g: Graphic | undefined) => T): T[] {
+    const logical = !e.coarse && (e.logic || val(e, "Logic")?.trim() === "1");
+    const copies = this.copiesOf(e, logical && prefix === "p");
+    if (logical && prefix === "t" && e.graphics.length > 1) {
+      for (const g of e.graphics) if (g !== copies[0].g) this.joined.add(g.id);
+      this.joinedNames.push(val(e, "Name") ?? "");
+    }
     const out: T[] = [];
     copies.forEach(({ g, net }, i) => {
       const id = this.fresh(i === 0 ? `${prefix}${e.id}` : `${prefix}${e.id}_${i + 1}`);
       const node = make(id, g);
-      // A node Snoopy marks logical stays logical with one copy too (its other copies may come later).
-      if (copies.length > 1 || (copies.length === 1 && val(e, "Logic")?.trim() === "1")) (node as Place).logical = true;
+      // A place Snoopy marks logical stays logical with one copy too (its other copies may come later).
+      if (prefix === "p" && (copies.length > 1 || (logical && val(e, "Logic")?.trim() === "1"))) (node as Place).logical = true;
       if (g) {
         this.byGraphic.set(g.id, id);
         this.graphicData.set(g.id, e.id);
@@ -609,9 +630,10 @@ class SnoopyImporter {
     const tKind = TRANSITION_CLASSES[cls] ?? (this.netClass === "freestyle" && FREESTYLE_TRANSITIONS.has(cls) ? "plain" : undefined);
     if (isPlace) {
       const continuous = cls === "Place, Continuous" || cls === "Continuous Place";
+      const marking = this.readMarking(e, continuous || base === "continuous");
       const places = this.register(e, "p", (id, g) => {
         const p = this.pos(g);
-        const place: Place = { id, name: val(e, "Name") ?? "", x: p.x, y: p.y, marking: this.readMarking(e) };
+        const place: Place = { id, name: val(e, "Name") ?? "", x: p.x, y: p.y, marking };
         if (continuous && base === "hybrid") place.continuous = true;
         if (continuous && base !== "hybrid" && base !== "continuous")
           this.warn(`Continuous places are not part of a ${SNOOPY_CLASSES[this.netClass].name} and were imported as ordinary places.`);
@@ -657,29 +679,25 @@ class SnoopyImporter {
     this.warn(`Nodes of the Snoopy class "${cls}" are not supported and were skipped.`);
   }
 
-  private readMarking(e: Element): string {
-    if (this.coloured) return this.readColouredMarking(e);
+  private readMarking(e: Element, continuous: boolean): string {
+    if (this.coloured) return this.readColouredMarking(e, continuous);
     const ml = listOf(e, "MarkingList");
     const m = ml ? cell(ml, 1) ?? "" : (val(e, "Marking") ?? "").trim();
     return m === "0" ? "" : m;
   }
 
-  private readColouredMarking(e: Element): string {
+  /** One row per term: colours, how many of each, and for a condition on a product set a tuple of variables. */
+  private readColouredMarking(e: Element, continuous: boolean): string {
     const ml = listOf(e, "MarkingList");
     if (!ml) return (val(e, "Marking") ?? "").trim();
+    const name = val(e, "Name") ?? "";
     const cs = val(e, "Colorset")?.trim() || "Dot";
-    const terms: string[] = [];
-    for (const row of ml.rows) {
-      let colour = (row[0] ?? "").trim();
-      const count = (row[1] ?? "1").trim() || "1";
-      const tuple = (row[2] ?? "").trim();
-      if (count === "0") continue;
-      if (!colour && tuple && tuple !== "()") colour = tuple;
-      if (!colour) continue;
-      if (/^all\(\s*\)$/.test(colour)) colour = `all(${cs})`;
-      terms.push(count === "1" ? colour : `${count}\`${colour}`);
-    }
-    return terms.join(" ++ ");
+    // Files from before the tuple column have two columns per marking set.
+    const columns = ml.labels.length || ml.rows[0]?.length || 3;
+    const width = columns % 2 === 1 || ml.labels.some((l) => /product/i.test(l)) ? 3 : 2;
+    const first = ml.activeCol * width < columns ? ml.activeCol * width : 0;
+    const rows = ml.rows.map((row) => ({ colours: row[first] ?? "", count: row[first + 1] ?? "", tuple: width === 3 ? (row[first + 2] ?? "") : "" }));
+    return this.reader.marking(name, cs, continuous, rows);
   }
 
   private readTransitionData(e: Element, t: Transition, cls: TransitionKind | "plain") {
@@ -698,9 +716,8 @@ class SnoopyImporter {
     const periodic = listOf(e, "PeriodicList");
     if (kind === "deterministic" && delay !== undefined) t.rate = delay;
     else if (kind === "scheduled" && periodic) {
-      const off = this.coloured ? 1 : 1;
       const row = periodic.rows[periodic.activeRow] ?? periodic.rows[0];
-      if (row) t.rate = [row[off], row[off + 1], row[off + 2]].map((v) => (v ?? "").trim()).join(", ");
+      if (row) t.rate = scheduleText(row[1] ?? "", row[2] ?? "", row[3] ?? "");
     } else if (fn !== undefined) t.rate = fn;
     else if (delay !== undefined) t.rate = delay;
 
@@ -709,7 +726,7 @@ class SnoopyImporter {
     const eft = cell(iv, 1);
     const lft = cell(iv, 2);
     if (eft !== undefined && lft !== undefined && !(eft === "?" && lft === "?")) {
-      t.interval = [eft === "?" ? "0" : eft, normInfinity(lft)];
+      t.interval = [eft === "?" ? "0" : eft, lft === "?" || isInfinite(lft, this.constantNames()) ? "inf" : lft];
     } else {
       const d = cell(listOf(e, "Duration"), 1);
       if (d !== undefined && d !== "" && d !== "0") t.interval = [d, d];
@@ -717,23 +734,35 @@ class SnoopyImporter {
 
     if (this.coloured) {
       const g = cell(listOf(e, "GuardList"), 1);
-      if (g) t.guard = g;
+      if (g) t.guard = this.reader.colours(g, {}, `The guard of "${t.name}"`);
     }
 
     const sound = cell(listOf(e, "Sound"), 1);
     if (sound) t.sound = parseSound(sound);
   }
 
-  /** Rate/weight/delay function: column 1 of the active row (coloured nets: of the first "true" predicate row). */
+  /**
+   * Rate, weight or delay: column 1 of the active row. Coloured nets have a function for each
+   * condition on the colours, and one column for each function set.
+   */
   private functionCell(e: Element, name: string): string | undefined {
     const cl = listOf(e, name);
     if (!cl || !cl.rows.length) return undefined;
-    if (this.coloured && /predicate/i.test(cl.labels[0] ?? "")) {
-      const rows = cl.rows.filter((r) => (r[1] ?? "").trim() !== "");
-      if (rows.length > 1) this.warn("Transitions with several predicate/function rows were imported with their first function only.");
-      return (rows.find((r) => (r[0] ?? "").trim() === "true") ?? rows[0])?.[1]?.trim();
-    }
-    return cell(cl, 1);
+    if (!this.coloured || !/predicate/i.test(cl.labels[0] ?? "")) return cell(cl, 1);
+    const column = 1 + cl.activeCol < cl.labels.length ? 1 + cl.activeCol : 1;
+    return this.reader.rate(`the rate of "${val(e, "Name") ?? ""}"`, cl.rows.map((r) => ({ condition: r[0] ?? "", value: r[column] ?? "" })), true);
+  }
+
+  /** Rates, functions and observers in the words used here. In uncoloured nets this needs the arcs, which come last. */
+  private readRates() {
+    const d = this.net.declarations;
+    const declared = new Set((d.functions ?? []).map((f) => f.name));
+    const translated = (src: string, inputs?: RateInput[]) => fromSnoopyRate(src, { declared, inputs, snoopy: true });
+    for (const o of d.observers ?? []) o.expression = translated(o.expression);
+    if (this.coloured) return;
+    for (const f of d.functions ?? []) f.body = translated(f.body);
+    const inputs = rateInputs(this.net);
+    for (const t of this.net.transitions) if (t.rate && t.kind !== "scheduled") t.rate = translated(t.rate, inputs.get(t.id));
   }
 
   private readEdge(e: Element) {
@@ -757,31 +786,37 @@ class SnoopyImporter {
     if (g?.source && this.graphicData.get(g.source) === e.source) source = this.byGraphic.get(g.source) ?? source;
     if (g?.target && this.graphicData.get(g.target) === e.target) target = this.byGraphic.get(g.target) ?? target;
 
-    const placeIds = new Set(this.net.places.map((p) => p.id));
-    if (placeIds.has(source) === placeIds.has(target)) {
+    if (this.placesById.has(source) === this.placesById.has(target)) {
       this.warn("Some edges do not connect a place and a transition and were dropped.");
       return;
     }
-    let arcKind: ArcKind;
+    // Bend points lead to where a joined copy of a logical transition was drawn.
+    let points = (g?.points ?? []).slice(1, -1);
+    if ((g?.source && this.joined.has(g.source)) || (g?.target && this.joined.has(g.target))) points = [];
+    if (e.cls === "Undirected Edge" && this.placesById.has(source)) {
+      [source, target] = [target, source];
+      points.reverse();
+    } else if (this.netClass === "modulo" && e.cls === "Edge")
+      this.warn("Snoopy plays directed edges in a modulo net as in an ordinary net, where a transition needs its tokens. Here all arcs count modulo m and no transition waits.");
+    const place = (this.placesById.get(source) ?? this.placesById.get(target))!;
+    const what = `The inscription of an arc of "${place.name}"`;
+    const options = { own: place.colourSet ?? "Dot", realAmounts: isContinuousPlace(this.net, place) };
+    let arcKind = kind;
     let inscription: string;
-    if (kind === "modifier") {
-      arcKind = "modifier";
-      // Coloured nets: the colours the rate may read (Snoopy's default "dot" means the whole place).
-      const expr = this.coloured ? cell(listOf(e, "ExpressionList"), 1) : undefined;
-      inscription = expr && expr !== "dot" ? expr : "";
-    } else {
-      arcKind = kind;
-      const expr = cell(listOf(e, "ExpressionList"), 1);
-      inscription = expr ?? (val(e, "Multiplicity") ?? (kind === "reset" ? "" : "1")).trim();
-      if (kind === "reset") inscription = "";
-    }
-    if (arcKind !== "normal" && placeIds.has(target)) {
+    const expr = cell(listOf(e, "ExpressionList"), 1);
+    if (kind === "modifier" || kind === "reset") {
+      // Coloured nets: the colours the rate may read or firing removes. No inscription means all of
+      // them here; "dot" is what Snoopy puts on a new arc.
+      inscription = this.coloured && expr && expr !== "dot" ? this.reader.colours(expr, options, what) : "";
+      if (inscription === `all(${options.own})`) inscription = "";
+    } else if (expr !== undefined) inscription = this.coloured ? this.reader.colours(expr, options, what) : expr;
+    else inscription = (val(e, "Multiplicity") ?? "1").trim();
+    if (arcKind !== "normal" && this.placesById.has(target)) {
       this.warn(`A ${e.cls.toLowerCase()} from a transition to a place was imported as a normal arc.`);
       arcKind = "normal";
     }
     const arc: Arc = { id: this.fresh(`a${e.id}`), source, target, kind: arcKind, inscription };
-    const pts = g?.points ?? [];
-    if (pts.length > 2) arc.points = pts.slice(1, -1).map((p) => ({ x: p.x * this.scale, y: p.y * this.scale }));
+    if (points.length) arc.points = points.map((p) => ({ x: p.x * this.scale, y: p.y * this.scale }));
     const color = rgbToHex(g?.pen);
     if (color && color !== "#000000") arc.color = color;
     this.net.arcs.push(arc);
@@ -811,7 +846,7 @@ class SnoopyImporter {
       if (rr && Number(rr) !== 0) n.repairRate = rr;
       // UNVERIFIED: Snoopy computes "Probability of Failure (%)"; we read a non-zero value back as a probability.
       const pf = Number((val(e, "Probability of Failure (%)") ?? "").trim());
-      if (Number.isFinite(pf) && pf > 0 && !n.failureRate) n.probability = String(pf / 100);
+      if (Number.isFinite(pf) && pf > 0 && !n.failureRate) n.probability = exactly(pf / 100);
       const comment = val(e, "Description") || val(e, "Comment");
       if (comment) n.comment = comment;
       const color = rgbToHex(g?.brush);
@@ -841,11 +876,24 @@ class SnoopyImporter {
   private addConstant(c: ConstantDecl) {
     const list = this.net.declarations.constants;
     if (list.some((x) => x.name === c.name)) return;
+    // The dialog of Snoopy leaves an empty NewConstant behind when it is closed without an entry.
+    if (c.name === "NewConstant" && c.value === "") return;
     list.push(c);
+  }
+
+  private constantNames(): Set<string> {
+    return new Set(this.net.declarations.constants.map((c) => c.name));
   }
 
   private readMetadata() {
     const d = this.net.declarations;
+    // Each class of declarations after those it refers to: ranges of colours name constants,
+    // conditions on colours name variables.
+    const order = ["Constant Class1", "Constant Class", "Variable Class", "Basic Colorset Class", "Structured Colorset Class", "Alias Colorset Class", "Function Class"];
+    const rank = (m: Element) => (order.includes(m.cls) ? order.indexOf(m.cls) : order.length);
+    this.metas.sort((a, b) => rank(a) - rank(b));
+    // Newer files repeat the constants of coloured nets in the old list, with the values they once had.
+    const newConstants = this.metas.some((m) => m.cls === "Constant Class1");
     const ignored = new Set(["Plot", "Simulation Properties", "Simulation Results", "Image", "FuzzySettings", "Auxiliary Variables Class"]);
     for (const m of this.metas) {
       switch (m.cls) {
@@ -868,13 +916,10 @@ class SnoopyImporter {
         }
         case "Constant Class":
         case "Constant Class1": {
-          const cl = listOf(m, "ConstantList");
-          if (cl) {
-            // Coloured nets (legacy list): Name, Type, Value, ...
-            for (const row of cl.rows) {
-              const name = (row[0] ?? "").trim();
-              if (name) this.addConstant({ name, value: (row[2] ?? "").trim() });
-            }
+          // Coloured nets (legacy list): Name, Type, Value, ...
+          for (const row of (newConstants ? undefined : listOf(m, "ConstantList"))?.rows ?? []) {
+            const name = (row[0] ?? "").trim();
+            if (name) this.addConstant({ name, value: this.wholeNumber(row[2] ?? "", row[1] ?? "") });
           }
           const name = (val(m, "Name") ?? "").trim();
           if (name) {
@@ -886,24 +931,11 @@ class SnoopyImporter {
           break;
         }
         case "Basic Colorset Class": {
-          for (const row of listOf(m, "ColorsetList")?.rows ?? []) {
-            const cs = this.basicColourSet(row);
-            if (cs) d.colourSets.push(cs);
-          }
+          for (const row of listOf(m, "ColorsetList")?.rows ?? []) this.readColourSet(row);
           break;
         }
         case "Structured Colorset Class": {
-          for (const row of listOf(m, "StructuredColorsetList")?.rows ?? []) {
-            const name = (row[0] ?? "").trim();
-            const type = (row[1] ?? "").trim();
-            if (!name) continue;
-            if (type === "product" || type === "union") d.colourSets.push({ name, type, components: splitList(row[2] ?? "") });
-            else if (type && d.colourSets.some((c) => c.name === type)) {
-              // UNVERIFIED: a subset names its parent colour set as the type and gives the predicate
-              // (Snoopy's builder writes such rows as "Parent[predicate]").
-              d.colourSets.push({ name, type: "subset", components: [type], predicate: subsetPredicate(row[2] ?? "") });
-            } else this.warn(`The ${type || "structured"} colour set "${name}" is not supported and was skipped.`);
-          }
+          for (const row of listOf(m, "StructuredColorsetList")?.rows ?? []) this.readColourSet(row);
           break;
         }
         case "Alias Colorset Class": {
@@ -927,10 +959,15 @@ class SnoopyImporter {
           // Coloured nets: one FunctionList with Return type, Function name, Parameter list, Function body.
           for (const row of listOf(m, "FunctionList")?.rows ?? []) {
             const name = (row[1] ?? "").trim();
-            if (name) fns.push({ name, params: splitParams(row[2] ?? ""), body: (row[3] ?? "").trim() });
+            const body = (row[3] ?? "").trim();
+            if (!name || (name === "NewFunction" && body === "")) continue; // Left behind by the dialog, like NewConstant.
+            const params = typedParams(row[2] ?? "");
+            const type = (row[0] ?? "").trim();
+            const real = !/^(int|bool)$/.test(type) && !d.colourSets.some((c) => c.name === type);
+            fns.push({ name, params: params.map((p) => p.name), body: this.reader.colours(body, { real }, `The function "${name}"`, colourScope(d, params)) });
           }
           // Other nets: one metadata per function with Name, Parameter and Body.
-          const name = (val(m, "Name") ?? "").trim();
+          const name = listOf(m, "FunctionList") ? "" : (val(m, "Name") ?? "").trim();
           if (name) fns.push({ name, params: splitParams(val(m, "Parameter") ?? ""), body: (val(m, "Body") ?? "").trim() });
           if (!fns.length) delete d.functions;
           break;
@@ -951,67 +988,40 @@ class SnoopyImporter {
           if (!ignored.has(m.cls)) this.warn(`Snoopy metadata of the class "${m.cls}" is not supported and was skipped.`);
       }
     }
+    this.reader.declared();
   }
 
   private constantValue(m: Element): string {
     const type = (val(m, "Type") ?? "").trim();
     const cl = listOf(m, "ValueList");
-    if (!cl) return (val(m, "Value") ?? "").trim();
-    const row = cl.rows[cl.activeRow] ?? cl.rows[0] ?? [];
-    // UNVERIFIED: fuzzy nets store fuzzy numbers in the ConstA..ConstD columns.
-    if (/^TFN$/i.test(type)) return `TFN(${[row[2], row[3], row[4]].map((v) => (v ?? "0").trim()).join(", ")})`;
-    if (/^(TZN|TrapFN)$/i.test(type)) return `TZN(${[row[2], row[3], row[4], row[5]].map((v) => (v ?? "0").trim()).join(", ")})`;
+    if (!cl) return this.wholeNumber(val(m, "Value") ?? "", type);
+    const row = (cl.rows[cl.activeRow] ?? cl.rows[0] ?? []).map((v) => v.trim());
     if (cl.rows.length > 1) this.warn("Constants with several value sets were imported with their active value set only.");
-    return (row[1] ?? "").trim();
-  }
-
-  private basicColourSet(row: string[]): ColourSetDecl | undefined {
-    const name = (row[0] ?? "").trim();
-    const type = (row[1] ?? "").trim().toLowerCase();
-    const colors = (row[2] ?? "").trim();
-    if (!name) return undefined;
-    switch (type) {
-      case "dot":
-        return { name, type: "dot" };
-      case "enum":
-        return { name, type: "enum", values: splitList(colors) };
-      case "bool":
-        return { name, type: "bool" };
-      case "int": {
-        const m = /^\s*(-?\d+)\s*-\s*(-?\d+)\s*$/.exec(colors);
-        if (m) return { name, type: "int", min: Number(m[1]), max: Number(m[2]) };
-        const vals = splitList(colors).map(Number);
-        if (vals.length && vals.every(Number.isInteger)) {
-          const min = Math.min(...vals);
-          const max = Math.max(...vals);
-          if (vals.length !== max - min + 1) this.warn(`The int colour set "${name}" (${colors}) was widened to the range ${min}..${max}.`);
-          return { name, type: "int", min, max };
-        }
-        this.warn(`The int colour set "${name}" has colours "${colors}" that could not be read; it was skipped.`);
-        return undefined;
-      }
-      case "string":
-        return { name, type: "string", values: splitList(colors).map((v) => v.replace(/^"(.*)"$/, "$1")) };
-      default:
-        this.warn(`The ${type || "untyped"} colour set "${name}" is not supported and was skipped.`);
-        return undefined;
+    // A fuzzy number is a list in the value cell, "0.05,0.1,0.15"; some files have it in columns of its own.
+    const fuzzy = /^(TFN|TZN|TrapFN)$/i.exec(type);
+    if (fuzzy) {
+      const [kind, n] = /^TFN$/i.test(type) ? ["TFN", 3] : ["TZN", 4];
+      const columns = row.slice(2, 2 + n);
+      const numbers = columns.some((v) => v !== "") ? columns.map((v) => v || "0") : splitTop(row[1] ?? "", ",").map((v) => v.trim());
+      return numbers.length === 1 ? numbers[0] : `${kind}(${numbers.join(", ")})`;
     }
+    return this.wholeNumber(row[1] ?? "", type);
+  }
+
+  private wholeNumber(text: string, type: string): string {
+    return this.coloured ? this.reader.constantValue(text, type) : text.trim();
+  }
+
+  /** A row of the lists of basic and structured colour sets: name, type or parent set, colours or parts or condition. */
+  private readColourSet(row: string[]) {
+    const [name, type, text] = [0, 1, 2].map((i) => (row[i] ?? "").trim());
+    if (name) this.reader.colourSet(name, type, text);
   }
 }
 
-/** "x > 2", "{x > 2}" or "Parent[x > 2]" -> "x > 2". */
-function subsetPredicate(s: string): string {
-  const t = s.trim();
-  const m = /^[A-Za-z_][A-Za-z0-9_]*\s*\[(.*)\]$/s.exec(t) ?? /^\{(.*)\}$/s.exec(t);
-  return (m ? m[1] : t).trim();
-}
-
-function splitList(s: string): string[] {
-  return s
-    .replace(/[{}]/g, "")
-    .split(",")
-    .map((v) => v.trim())
-    .filter((v) => v !== "");
+/** A number without the last digits, which are rounding errors after a change of scale (0.07 * 100). */
+function exactly(x: number): string {
+  return String(Number(x.toPrecision(15)));
 }
 
 // UNVERIFIED: Snoopy stores the sound as one text cell; we write "note[;duration[;instrument]]".
@@ -1034,51 +1044,6 @@ function formatSound(s: NonNullable<Transition["sound"]>): string {
 // =============================================================================================
 // Export
 
-/** Snoopy expression syntax: & | ! instead of and/&&, or/||, not; = and <> for comparisons. */
-function toSnoopyExpression(s: string): string {
-  let out = "";
-  let i = 0;
-  while (i < s.length) {
-    const c = s[i];
-    if (c === '"' || c === "'") {
-      const j = s.indexOf(c, i + 1);
-      const end = j < 0 ? s.length : j + 1;
-      out += s.slice(i, end);
-      i = end;
-      continue;
-    }
-    if (s.startsWith("&&", i)) (out += "&"), (i += 2);
-    else if (s.startsWith("||", i)) (out += "|"), (i += 2);
-    else if (s.startsWith("==", i)) (out += "="), (i += 2);
-    else if (s.startsWith("!=", i)) (out += "<>"), (i += 2);
-    else if (/[A-Za-z_]/.test(c) && !/[A-Za-z0-9_.]/.test(s[i - 1] ?? "")) {
-      const m = /^[A-Za-z_][A-Za-z0-9_.]*/.exec(s.slice(i))![0];
-      out += m === "and" ? "&" : m === "or" ? "|" : m === "not" ? "!" : m;
-      i += m.length;
-    } else (out += c), i++;
-  }
-  return out;
-}
-
-/** Splits a multiset expression at top-level "++". */
-function splitMultiset(s: string): string[] {
-  const parts: string[] = [];
-  let depth = 0;
-  let start = 0;
-  for (let i = 0; i < s.length; i++) {
-    const c = s[i];
-    if (c === "(" || c === "[" || c === "{") depth++;
-    else if (c === ")" || c === "]" || c === "}") depth--;
-    else if (depth === 0 && s.startsWith("++", i)) {
-      parts.push(s.slice(start, i).trim());
-      start = i + 2;
-      i++;
-    }
-  }
-  parts.push(s.slice(start).trim());
-  return parts.filter((p) => p !== "");
-}
-
 interface ClassLayout {
   name: string;
   places: string[];
@@ -1100,6 +1065,7 @@ const EDGE_CLASS: Record<ArcKind, string> = {
 };
 
 const PN_EDGES = ["Edge"];
+const MODULO_EDGES = ["Edge", "Undirected Edge"];
 const XPN_EDGES = ["Edge", "Read Edge", "Inhibitor Edge", "Reset Edge", "Equal Edge"];
 const SPN_EDGES = [...XPN_EDGES, "Modifier Edge"];
 const CPN_EDGES = ["Edge", "Inhibitor Edge", "Read Edge", "Modifier Edge"];
@@ -1129,7 +1095,8 @@ function layoutFor(net: Net): ClassLayout {
       coloured,
     };
   const extended = name === SNOOPY_CLASSES.xpt.name || name === COLOURED_EXTENDED;
-  return { name, places: ["Place"], transitions: ["Transition"], edges: extended ? XPN_EDGES : PN_EDGES, base: null, fixed: extended, coloured };
+  const edges = extended ? XPN_EDGES : c === "modulo" ? MODULO_EDGES : PN_EDGES;
+  return { name, places: ["Place"], transitions: ["Transition"], edges, base: null, fixed: extended, coloured };
 }
 
 /** Number formatting as Snoopy writes it (two decimals), with more digits only when needed to be exact. */
@@ -1203,13 +1170,18 @@ class SnoopyExporter {
   private graphicOf = new Map<string, NodeGraphicOut>();
   private datas: DataNode[] = [];
   private classIds = new Map<string, number>();
+  private nodes: Map<string, Place | Transition>;
+  private writer: ColourWriter;
+  private net: Net;
+  private inputs: Map<string, RateInput[]>;
 
-  constructor(
-    private net: Net,
-    options: SnoopyOptions,
-  ) {
+  constructor(net: Net, options: SnoopyOptions) {
+    this.net = withModifierArcs(net);
     this.s = options.scale ?? 2;
     this.layout = layoutFor(net);
+    this.nodes = new Map<string, Place | Transition>([...net.transitions, ...net.places].map((n) => [n.id, n]));
+    this.writer = new ColourWriter(net, this.layout.coloured, (w) => this.warn(w));
+    this.inputs = rateInputs(this.net);
   }
 
   private id() {
@@ -1326,7 +1298,7 @@ class SnoopyExporter {
 
     // Edges, with border copies of nodes for arcs that cross subnet boundaries.
     const edges: { arc: Arc; cls: string; graphics: { id: number; net: number; src: NodeGraphicOut; tgt: NodeGraphicOut; pts: Point[] }[] }[] = [];
-    for (const a of net.arcs) {
+    for (const a of net.netClass === "modulo" ? this.undirectedArcs() : this.testedOnce(net.arcs)) {
       const cls = this.edgeClass(a);
       if (!cls) continue;
       edges.push({ arc: a, cls, graphics: this.edgeGraphics(a) });
@@ -1343,7 +1315,6 @@ class SnoopyExporter {
         this.writeModulo();
         continue;
       }
-      for (const d of this.datas) if (d.cls === cls && !ncs.includes(cls)) this.warn(`Internal: unexpected class ${cls}`);
       o.push(2, items.length ? `<nodeclass count="${items.length}" name="${xattr(cls)}">` : `<nodeclass count="0" name="${xattr(cls)}"/>`);
       if (!items.length) continue;
       for (const d of items) this.writeNode(d);
@@ -1377,9 +1348,79 @@ class SnoopyExporter {
     o.push(2, `</nodeclass>`);
   }
 
+  /**
+   * The arcs of a modulo net as Snoopy's undirected edges. They lead from a place to a transition,
+   * and firing adds their multiplicity to the place, modulo m: to take w away is to add m - w.
+   */
+  private undirectedArcs(): Arc[] {
+    const m = this.net.modulus ?? 2;
+    const out = new Map<string, Arc>();
+    const added = new Map<string, number>();
+    for (const a of this.net.arcs) {
+      if (a.kind !== "normal") {
+        out.set(a.id, a);
+        continue;
+      }
+      const input = "marking" in this.nodes.get(a.source)!;
+      const [place, transition] = input ? [a.source, a.target] : [a.target, a.source];
+      const key = `${this.dataOf.get(place)!.dataId} ${transition}`;
+      let w: number;
+      try {
+        w = evalNumber(this.net, a.inscription.trim() || "1", "The weight");
+        if (!Number.isInteger(w)) throw new ExprError(`${w} is not a whole number`);
+      } catch (e) {
+        this.warn(`The weight ${a.inscription} of an arc of a modulo net was written as 1: ${(e as Error).message}`);
+        w = 1;
+      }
+      const total = (added.get(key) ?? 0) + (input ? -w : w);
+      added.set(key, total);
+      const inscription = String(((total % m) + m) % m || m);
+      const first = out.get(key);
+      if (first) first.inscription = inscription;
+      else out.set(key, { ...a, source: place, target: transition, points: input ? a.points : a.points && [...a.points].reverse(), inscription });
+    }
+    return [...out.values()];
+  }
+
+  /**
+   * Read and inhibitor arcs as Snoopy takes them. Of several between two nodes it only looks at one,
+   * so the strictest is written. An inhibitor arc of weight 0 would block the transition for ever
+   * there, and has no effect here.
+   */
+  private testedOnce(arcs: Arc[]): Arc[] {
+    const { coloured } = this.layout;
+    const constant = numberEvaluator(this.net);
+    const weight = (a: Arc): number | undefined => {
+      const place = this.nodes.get(a.source) as Place;
+      try {
+        if (!coloured) return constant(weightOf(a), "The weight");
+        const e = parse(withDots(weightOf(a), place.colourSet ?? "Dot", this.writer.scope));
+        return e.k === "bin" && e.op === "`" ? constant(printExpr(e.l, PLAIN), "The weight") : undefined;
+      } catch {
+        return undefined; // It depends on the marking, or is reported when the net is checked.
+      }
+    };
+    const first = new Map<string, { at: number; weight: number }>();
+    const out: Arc[] = [];
+    for (const a of arcs) {
+      const w = a.kind === "read" || a.kind === "inhibitor" ? weight(a) : undefined;
+      if (a.kind === "inhibitor" && w === 0) continue;
+      const key = `${this.dataOf.get(a.source)!.dataId} ${a.target} ${a.kind}`;
+      const other = w === undefined || coloured ? undefined : first.get(key);
+      if (!other) {
+        if (w !== undefined) first.set(key, { at: out.length, weight: w });
+        out.push(a);
+      } else if (a.kind === "read" ? w! > other.weight : w! < other.weight) {
+        out[other.at] = { ...out[other.at], inscription: a.inscription };
+        other.weight = w!;
+      }
+    }
+    return out;
+  }
+
   private edgeClass(a: Arc): string | undefined {
     const allowed = this.layout.edges;
-    const cls = EDGE_CLASS[a.kind];
+    const cls = this.net.netClass === "modulo" && a.kind === "normal" ? "Undirected Edge" : EDGE_CLASS[a.kind];
     if (!allowed.includes(cls)) {
       this.warn(`A ${this.layout.name} cannot have ${a.kind} arcs; they were dropped.`);
       return undefined;
@@ -1516,7 +1557,7 @@ class SnoopyExporter {
       d.graphics.map((g) => ({ ...extra, parent: g.id, x: g.x, y: g.y, net: g.net }));
     // Each copy (logical nodes) keeps its own label position.
     const nameGraphics = d.graphics.map((g) => {
-      const lo = (this.netNode(g.ref) ?? m).labelOffset;
+      const lo = (this.nodes.get(g.ref) ?? m).labelOffset;
       return {
         show: true,
         parent: g.id,
@@ -1541,7 +1582,7 @@ class SnoopyExporter {
     this.writeAttr(4, "Comment", m.comment ?? "", gs(isPlace ? { show: true, yoff: 40 } : { show: true, xoff: 40 }));
     o.push(4, `<graphics count="${d.graphics.length}">`);
     for (const g of d.graphics) {
-      const model = g.ref === m.id ? m : (this.netNode(g.ref) ?? m);
+      const model = g.ref === m.id ? m : (this.nodes.get(g.ref) ?? m);
       const brush = hexToRgb(model.color) ?? "255,255,255";
       const size = !isPlace && (model as Transition).horizontal ? `w="20.00" h="8.00"` : `w="20.00" h="20.00"`;
       o.push(5, `<graphic x="${fmt(g.x)}" y="${fmt(g.y)}" id="${g.id}" net="${g.net}" show="1" ${size} state="1" pen="0,0,0" brush="${brush}"/>`);
@@ -1550,14 +1591,11 @@ class SnoopyExporter {
     o.push(3, `</node>`);
   }
 
-  private netNode(id: string): Place | Transition | undefined {
-    return this.net.places.find((p) => p.id === id) ?? this.net.transitions.find((t) => t.id === id);
-  }
-
   private writePlaceAttrs(p: Place, gs: (e: { show: boolean; xoff?: number; yoff?: number }) => Parameters<SnoopyExporter["writeAttrGraphics"]>[1]) {
     if (this.layout.coloured) {
       const cs = p.colourSet ?? "Dot";
-      const rows = this.markingRows(p.marking, cs);
+      // "()" stands for no tuple of variables.
+      const rows = this.writer.marking(p).map((r) => [r.colours, r.count, "()"]);
       this.writeColList(4, "MarkingList", ["Main: Color(s)", "Main: Marking", "Product Color"], rows, gs({ show: true }));
       this.writeAttr(4, "Colorset", cs, gs({ show: true, xoff: -25, yoff: -20 }));
     } else {
@@ -1567,29 +1605,18 @@ class SnoopyExporter {
     if (p.fixed && !this.layout.base) this.warn("Fixed places only exist in stochastic, continuous and hybrid nets; they were saved as ordinary places.");
   }
 
-  /** UNVERIFIED: one MarkingList row per multiset term: [colour, count, "()"]; all(CS) becomes all(). */
-  private markingRows(marking: string, cs: string): string[][] {
-    const rows: string[][] = [];
-    for (const term of splitMultiset(marking.trim())) {
-      const m = /^\s*(\d+)\s*`\s*(.+)$/s.exec(term);
-      let count = m ? m[1] : "1";
-      let colour = (m ? m[2] : term).trim();
-      const all = /^all\(\s*([A-Za-z_][A-Za-z0-9_]*)?\s*\)$/.exec(colour);
-      if (all && (!all[1] || all[1] === cs)) colour = "all()";
-      if (/^\d+$/.test(colour) && cs === "Dot" && !m) {
-        // A bare number on a black-token place means that many dots.
-        count = colour;
-        colour = "dot";
-      }
-      rows.push([toSnoopyExpression(colour), count, "()"]);
-    }
-    return rows;
+  /**
+   * Rows of a function list. In a coloured net each has a condition on the colours, so a sum of
+   * when(condition, value) becomes one row for each term.
+   */
+  private functionRows(value: string, t: Transition): string[][] {
+    return this.writer.rate(value, `The rate of "${t.name}"`, this.inputs.get(t.id)).map((r) => [r.condition ?? (this.layout.coloured ? "true" : "Main"), r.value]);
   }
 
   private writeTransitionAttrs(d: DataNode, t: Transition, gs: (e: { show: boolean; xoff?: number; yoff?: number }) => Parameters<SnoopyExporter["writeAttrGraphics"]>[1]) {
     const cls = d.cls;
     const coloured = this.layout.coloured;
-    const fnRows = (value: string) => (coloured ? [["true", value]] : [["Main", value]]);
+    const fnRows = (value: string) => this.functionRows(value, t);
     const labels = (main: string) => (coloured ? ["Predicate", `Main: ${main}`] : [`${main} set`, main]);
     const rate = t.rate?.trim();
     switch (cls) {
@@ -1604,20 +1631,18 @@ class SnoopyExporter {
         this.writeColList(4, "DelayList", labels("Delay"), fnRows(rate || "1"), gs({ show: false, yoff: 30 }));
         break;
       case "Scheduled Transition": {
-        const parts = (rate || "_SimStart, 1, _SimEnd").split(",").map((x) => x.trim());
-        while (parts.length < 3) parts.push(parts.length === 1 ? "1" : "_SimEnd");
         const head = coloured ? ["Predicate", "Main: Begin", "Main: Repetition", "Main: End"] : ["Periodic List", "Begin", "Repetition", "End"];
-        this.writeColList(4, "PeriodicList", head, [[coloured ? "true" : "Main", ...parts.slice(0, 3)]], gs({ show: false, yoff: 30 }));
+        this.writeColList(4, "PeriodicList", head, [[coloured ? "true" : "Main", ...scheduleParts(rate ?? "").map((x) => this.writer.value(x, `The schedule of "${t.name}"`))]], gs({ show: false, yoff: 30 }));
         break;
       }
     }
     if (rate && !this.layout.base) this.warn("Rates only exist in stochastic, continuous and hybrid nets and were dropped.");
     if (this.net.netClass === "timed") {
       const iv = t.interval ?? ["0", "inf"];
-      const lft = /^(inf|infinity|oo|w)$/i.test(iv[1].trim()) ? "oo" : iv[1];
+      const lft = isInfinite(iv[1], new Set(this.net.declarations.constants.map((c) => c.name))) ? "oo" : iv[1];
       this.writeColList(4, "Interval", ["Interval List", "EFT", "LFT"], [["Main", iv[0], lft]], gs({ show: true, yoff: -20 }));
     } else if (t.interval) this.warn("Firing intervals only exist in timed nets and were dropped.");
-    if (coloured) this.writeColList(4, "GuardList", ["Guard set", "Guard"], [["Main", toSnoopyExpression(t.guard ?? "")]], gs({ show: true, xoff: 20, yoff: -20 }));
+    if (coloured) this.writeColList(4, "GuardList", ["Guard set", "Guard"], [["Main", this.writer.colours(t.guard ?? "", undefined, `The guard of "${t.name}"`)]], gs({ show: true, xoff: 20, yoff: -20 }));
     if (this.net.netClass === "music") {
       this.writeAttr(4, "Play Sound when Transition fires", "1", []);
       this.writeColList(4, "Sound", ["Sound List", "Sound"], [["Main", t.sound ? formatSound(t.sound) : ""]], []);
@@ -1637,16 +1662,18 @@ class SnoopyExporter {
       y: (g.src.y + g.tgt.y) / 2,
       net: g.net,
     });
-    if (a.kind === "modifier") {
-      // Uncoloured modifier edges carry no inscription; coloured ones an ExpressionList (default dot).
-      if (this.layout.coloured)
-        this.writeColList(4, "ExpressionList", ["Expression set", "Expression"], [["Main", toSnoopyExpression(a.inscription.trim() || "dot")]], graphics.map(mid));
-    } else if (a.kind !== "reset") {
-      if (this.layout.coloured) {
-        const label = a.kind === "normal" ? ["Expression set", "Expression"] : ["Inscription set", "Inscription"];
-        this.writeColList(4, "ExpressionList", label, [["Main", toSnoopyExpression(a.inscription.trim() || "dot")]], graphics.map(mid));
-      } else this.writeAttr(4, "Multiplicity", a.inscription.trim() || "1", graphics.map(mid));
-    }
+    const inscription = () => {
+      const place = [this.nodes.get(a.source), this.nodes.get(a.target)].find((n) => n && "marking" in n) as Place;
+      const cs = place.colourSet ?? "Dot";
+      // Without an inscription a reset or modifier arc means every colour of the place.
+      const whole = (a.kind === "reset" || a.kind === "modifier") && (this.writer.scope.sets.get(cs)?.type ?? "dot") !== "dot";
+      const text = a.inscription.trim() || (whole ? `all(${cs})` : "dot");
+      return this.writer.colours(withDots(text, cs, this.writer.scope), cs, `The inscription of an arc of "${place.name}"`);
+    };
+    if (this.layout.coloured) {
+      const label = a.kind === "normal" || a.kind === "modifier" ? ["Expression set", "Expression"] : ["Inscription set", "Inscription"];
+      this.writeColList(4, "ExpressionList", label, [["Main", inscription()]], graphics.map(mid));
+    } else if (a.kind !== "reset" && a.kind !== "modifier") this.writeAttr(4, "Multiplicity", a.inscription.trim() || "1", graphics.map(mid));
     this.writeAttr(4, "Comment", "", graphics.map((g) => ({ ...mid(g), xoff: 20 })));
     const pen = hexToRgb(a.color) ?? "0,0,0";
     o.push(4, `<graphics count="${graphics.length}">`);
@@ -1714,7 +1741,7 @@ class SnoopyExporter {
             this.writeAttr(4, "Failure Rate", n.failureRate ?? "0.0", gs(false));
             this.writeAttr(4, "Repair Rate", n.repairRate ?? "0.0", gs(false));
             if (n.probability !== undefined && Number.isFinite(Number(n.probability)))
-              this.writeAttr(4, "Probability of Failure (%)", String(Number(n.probability) * 100), []);
+              this.writeAttr(4, "Probability of Failure (%)", exactly(Number(n.probability) * 100), []);
           }
         } else {
           if (n.comment) this.writeAttr(4, "Comment", n.comment, gs(true, 40));
@@ -1868,11 +1895,11 @@ class SnoopyExporter {
       this.writeAttr(4, "Name", c.name, []);
       this.writeAttr(4, "ID", String(i), []);
       this.writeAttr(4, "Group", c.group ?? "all", []);
-      const { type, row } = constantType(c.value);
+      const { type, value } = this.writer.constant(c);
       this.writeAttr(4, "Type", type, []);
-      // Real files use two columns; fuzzy nets add ConstA..ConstD (UNVERIFIED).
+      // Fuzzy nets have four more columns, which Snoopy leaves empty.
       const cols = isFuzzy(net.netClass) ? ["Value set", "Value", "ConstA", "ConstB", "ConstC", "ConstD"] : ["Value set", "Value"];
-      this.writeColList(4, "ValueList", cols, [row.slice(0, cols.length)], []);
+      this.writeColList(4, "ValueList", cols, [["Main", value]], []);
       this.writeAttr(4, "Comment", "", []);
       o.push(4, `<graphics count="0"/>`);
       o.push(3, `</metadata>`);
@@ -1884,7 +1911,7 @@ class SnoopyExporter {
       this.writeAttr(4, "Name", f.name, []);
       this.writeAttr(4, "ID", String(i), []);
       this.writeAttr(4, "Parameter", f.params.join(","), []);
-      this.writeAttr(4, "Body", toSnoopyExpression(f.body), []);
+      this.writeAttr(4, "Body", this.writer.value(f.body, `The function "${f.name}"`, { own: new Set(f.params) }), []);
       this.writeAttr(4, "Return", "double", []);
       this.writeAttr(4, "Comment", "", []);
       o.push(4, `<graphics count="0"/>`);
@@ -1895,7 +1922,7 @@ class SnoopyExporter {
       o.push(3, `<metadata id="${this.id()}" net="1">`);
       this.writeAttr(4, "Name", ob.name, []);
       this.writeAttr(4, "Type", ob.kind === "transition" ? "Transition" : "Place", []);
-      this.writeAttr(4, "Body", toSnoopyExpression(ob.expression), []);
+      this.writeAttr(4, "Body", this.writer.value(ob.expression, `The observer "${ob.name}"`), []);
       this.writeAttr(4, "Comment", "", []);
       this.writeAttr(4, "ColPNType", ob.kind === "transition" ? "Col|Transition" : "Col|Place", []);
       o.push(4, `<graphics count="0"/>`);
@@ -1907,6 +1934,8 @@ class SnoopyExporter {
       const basic = d.colourSets.filter((c) => !structuredTypes.includes(c.type) && c.type !== "alias");
       const structured = d.colourSets.filter((c) => structuredTypes.includes(c.type));
       const aliases = d.colourSets.filter((c) => c.type === "alias");
+      if (basic.some((c) => c.type === "int" && (c.min ?? 0) < 0)) this.warn("Snoopy has no negative colours: it cannot read an int colour set that starts below 0.");
+      const structuredRows = structured.map((c) => this.structuredRow(c));
       single("Basic Colorset Class", () =>
         this.writeColList(4, "ColorsetList", ["Name", "Type", "Colors", "Place color", "Show"], basic.map(basicRow), []),
       );
@@ -1915,12 +1944,7 @@ class SnoopyExporter {
           4,
           "StructuredColorsetList",
           ["Name", "Type", "Component color sets", "Colors", "Place color", "Show"],
-          structured.map((c) =>
-            // UNVERIFIED for subsets: the parent set as the type, the predicate as the components.
-            c.type === "subset"
-              ? [c.name, c.components?.[0] ?? "", toSnoopyExpression(c.predicate?.trim() || "true"), "", "", "0"]
-              : [c.name, c.type, (c.components ?? []).join(","), "", "", "0"],
-          ),
+          structuredRows,
           [],
         ),
       );
@@ -1930,7 +1954,7 @@ class SnoopyExporter {
       single("Constant Class", () => this.writeColList(4, "ConstantList", ["Name", "Type", "Value", "Comment", "Group"], [], []));
       many("Constant Class1", consts.map(constantItem));
       single("Variable Class", () =>
-        this.writeColList(4, "VariableList", ["Name", "Color Set", "Comment"], d.variables.map((v) => [v.name, v.colourSet, ""]), []),
+        this.writeColList(4, "VariableList", ["Name", "Color Set", "Comment"], this.writer.variables.map((v) => [v.name, v.colourSet, ""]), []),
       );
       single("Function Class", () =>
         this.writeColList(
@@ -1939,7 +1963,8 @@ class SnoopyExporter {
           ["Return type", "Function name", "Parameter list", "Function body", "Comment", "Show"],
           fns.map((f) => {
             const sig = functionSignature(net, f);
-            return [sig.returnType, f.name, sig.params.map((p) => `${p.type} ${p.name}`).join(","), toSnoopyExpression(f.body), "", "0"];
+            const body = this.writer.colours(f.body, undefined, `The function "${f.name}"`, colourScope(d, sig.params));
+            return [sig.returnType, f.name, sig.params.map((p) => `${p.type} ${p.name}`).join(","), body, "", "0"];
           }),
           [],
         ),
@@ -1963,6 +1988,15 @@ class SnoopyExporter {
     for (const [, write] of classes) write();
     o.push(1, `</metadataclasses>`);
   }
+
+  /** A product or union with its parts, or a subset with its parent set and its condition or colours. */
+  private structuredRow(c: ColourSetDecl): string[] {
+    // Snoopy reads the aliases last, so other sets have to name the original.
+    const [first = "", ...rest] = (c.components ?? []).map((name) => this.writer.original(name));
+    if (c.type !== "subset") return [c.name, c.type, [first, ...rest].join(","), "", "", "0"];
+    const text = this.writer.condition(c) ?? this.writer.coloursOf(c.name).map(colourText).join(",");
+    return [c.name, first, text, "", "", "0"];
+  }
 }
 
 function basicRow(c: ColourSetDecl): string[] {
@@ -1974,25 +2008,10 @@ function basicRow(c: ColourSetDecl): string[] {
     case "int":
       return [c.name, "int", `${c.min ?? 0}-${c.max ?? c.min ?? 0}`, "", "0"];
     case "bool":
-      // UNVERIFIED: the colours cell of a bool set.
       return [c.name, "bool", "false,true", "", "0"];
     case "string":
       return [c.name, "string", (c.values ?? []).join(","), "", "0"];
     default:
       return [c.name, c.type, "", "", "0"];
   }
-}
-
-/** Snoopy constant type and ValueList row for an expression. */
-function constantType(value: string): { type: string; row: string[] } {
-  const v = value.trim();
-  const fuzzy = /^(TFN|TZN)\s*\((.*)\)$/i.exec(v);
-  if (fuzzy) {
-    // UNVERIFIED: fuzzy numbers go into the ConstA..ConstD columns.
-    const parts = fuzzy[2].split(",").map((x) => x.trim());
-    return { type: fuzzy[1].toUpperCase(), row: ["Main", parts[1] ?? parts[0] ?? "0", ...parts] };
-  }
-  if (/^[+-]?\d+$/.test(v)) return { type: "int", row: ["Main", v] };
-  if (/^(true|false)$/.test(v)) return { type: "bool", row: ["Main", v] };
-  return { type: "double", row: ["Main", v] };
 }

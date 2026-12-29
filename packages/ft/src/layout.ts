@@ -1,6 +1,6 @@
 // Tidy top-down layout of fault trees.
 
-import { Net } from "@pns/core";
+import { Net, extent } from "@pns/core";
 import { orderedInputs, treeOf } from "./structure";
 
 /** Options for {@link layoutFaultTree}. */
@@ -69,8 +69,8 @@ export function layoutFaultTree(net: Net, opts: LayoutOptions = {}): Net {
       const y = y0 + f.depth * dy;
       if (!f.kids.length) pos.set(f.id, { x: x0 + column++ * dx, y });
       else {
-        const xs = f.kids.map((c) => pos.get(c)!.x);
-        pos.set(f.id, { x: (Math.min(...xs) + Math.max(...xs)) / 2, y });
+        const [left, right] = extent(f.kids.map((c) => pos.get(c)!.x));
+        pos.set(f.id, { x: (left + right) / 2, y });
       }
     }
   };
@@ -106,7 +106,7 @@ export function layoutFaultTree(net: Net, opts: LayoutOptions = {}): Net {
   // inputs of order-sensitive gates exactly in their original left-to-right order.
   for (const g of ordered) {
     const ins = wanted.get(g.id)!;
-    const x0g = Math.min(...ins.map((i) => pos.get(i)!.x));
+    const [x0g] = extent(ins.map((i) => pos.get(i)!.x));
     ins.forEach((id, i) => pos.set(id, { x: x0g + i * dx, y: pos.get(id)!.y }));
   }
   const laid = make();

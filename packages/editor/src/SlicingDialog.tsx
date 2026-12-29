@@ -2,33 +2,19 @@
 // verification framework of Konios et al. (HCII 2023): the Analyse menu's "Slice the net…" and
 // "Framework pipeline…" dialogs.
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import type { Net } from "@pns/core";
 import { exportPnml } from "@pns/io";
-import {
-  EvolutionResult,
-  NetSlice,
-  PTNet,
-  SLICING_ALGORITHMS,
-  SlicePart,
-  SlicingAlgorithm,
-  SlicingCriterion,
-  changConcurrencySets,
-  criterionFromCtl,
-  evolutionImpact,
-  interleavingSystem,
-  leeSlices,
-  sliceNet,
-  sliceToNet,
-  stubbornSystem,
-  toPTNet,
-} from "@pns/analysis";
+import { NetSlice, NodeRef, SLICING_ALGORITHMS, SlicePart, SlicingAlgorithm, SlicingCriterion, criterionFromCtl, sliceToNet } from "@pns/analysis";
 import { loadNet, toast, useStore } from "./store";
-import { downloadText } from "./fileOps";
+import { downloadText, fileNameFor } from "./fileOps";
 import { showHighlighted } from "./Canvas";
 import { autoLayout } from "./layout";
-import { placeChoices, replayTrace } from "./ctl";
-import { CHAPTER_PROPERTIES, CheckSemantics, FrameworkResult, Fulfilled, SPACE_LABEL, SpaceKind, maximalStepsUnsupported, runFramework } from "./framework";
+import { placeChoices, readNames, replayTrace, transitionChoices } from "./ctl";
+import { CHAPTER_PROPERTIES, CheckSemantics, FrameworkResult, Fulfilled, SPACE_LABEL, SpaceKind, maximalStepsUnsupported } from "./framework";
+import type { Output, SpaceSize } from "./jobs";
+import { useBackground } from "./background";
+import { NumInput } from "./NumInput";
 import type { ModalType } from "./AmbientDialogs";
 
 const fmt = (n: number) => n.toLocaleString("en");
@@ -47,28 +33,11 @@ async function openDerived(net: Net, unfolded: boolean, message?: string): Promi
   return true;
 }
 
-/** Run fn after the dialog has painted its busy state (the analyses are synchronous). */
-function later(fn: () => void) {
-  setTimeout(fn, 30);
-}
-
-function splitNames(text: string): string[] {
-  return text
-    .split(/[\s,;]+/)
-    .map((s) => s.trim())
-    .filter(Boolean);
-}
-
-interface SliceRun {
-  slice: NetSlice;
-  /** The net that was sliced, the criterion and the options: kept to check later changes (survey Sec. 8.3). */
-  pt: PTNet;
+/** A slice, with the net, the criterion and the firing sequence it was made for: kept to check later changes (survey Sec. 8.3). */
+interface SliceRun extends Output<"slice"> {
+  net: Net;
   criterion: SlicingCriterion;
   trace?: string[];
-  /** States of the full and the sliced interleaving graphs (with completeness). */
-  full?: { states: number; complete: boolean; stubborn: number };
-  sliced?: { states: number; complete: boolean; stubborn: number };
-  net: unknown;
 }
 
 /** What the dialog keeps between openings, so that after editing the net it can say whether the change matters. */
@@ -82,72 +51,42 @@ interface SliceMemo {
 }
 let memo: SliceMemo | null = null;
 
-/** The remembered slice belongs to this model while its net is the current one or is in the undo or redo history. */
-function sameModel(run: SliceRun): boolean {
+/** A remembered run belongs to this model while its net is the current one or is in the undo or redo history. */
+function ofThisModel(net: Net): boolean {
   const s = useStore.getState();
-  return run.net === s.net || s.past.includes(run.net as Net) || s.future.includes(run.net as Net);
+  return net === s.net || s.past.includes(net) || s.future.includes(net);
 }
 
 export function SlicingDialog({ Modal, close }: { Modal: ModalType; close: () => void }) {
   const net = useStore((s) => s.net);
   const choices = useMemo(() => placeChoices(net), [net]);
-  const remembered = memo?.run && sameModel(memo.run) ? memo : null;
+  const remembered = memo?.run && ofThisModel(memo.run.net) ? memo : null;
   const [algorithm, setAlgorithm] = useState<SlicingAlgorithm>(remembered?.algorithm ?? "abstract");
   const [criterion, setCriterion] = useState(remembered?.criterion ?? "");
   const [formula, setFormula] = useState(remembered?.formula ?? "");
   const [trace, setTrace] = useState(remembered?.trace ?? "");
   const [limit, setLimit] = useState(remembered?.limit ?? 200000);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { ask, work, stop, busy, error } = useBackground();
   const [run, setRun] = useState<SliceRun | null>(remembered?.run ?? null);
   useEffect(() => {
     memo = { algorithm, criterion, formula, trace, limit, run };
   }, [algorithm, criterion, formula, trace, limit, run]);
-  const [evolution, setEvolution] = useState<{ result: EvolutionResult; net: Net } | null>(null);
-  const [parts, setParts] = useState<{ kind: "lee" | "chang"; parts: SlicePart[]; pt: PTNet; net: Net } | null>(null);
-  const abort = useRef<AbortController | null>(null);
+  const [evolution, setEvolution] = useState<{ result: Output<"change">; net: Net } | null>(null);
+  const [parts, setParts] = useState<(Output<"divide"> & { kind: "lee" | "chang"; net: Net }) | null>(null);
   const info = SLICING_ALGORITHMS.find((a) => a.id === algorithm)!;
 
-  const go = (compare: boolean) => {
-    setBusy(true);
-    setError(null);
-    abort.current = new AbortController();
-    const signal = abort.current.signal;
-    later(() => {
-      try {
-        const current = useStore.getState().net;
-        const pt = toPTNet(current);
-        if (pt.errors.length) throw new Error(`The net has errors: ${pt.errors[0]}`);
-        const places = splitNames(criterion);
-        const transitions: string[] = [];
-        if (formula.trim()) {
-          const c = criterionFromCtl(formula);
-          places.push(...c.places);
-          transitions.push(...c.transitions);
-        }
-        if (!places.length && !transitions.length) throw new Error("Give the criterion: places, or a CTL formula whose places it takes.");
-        const crit: SlicingCriterion = { places, transitions };
-        const steps = info.needsTrace ? splitNames(trace) : undefined;
-        const slice = sliceNet(pt, crit, { algorithm, trace: steps, signal });
-        const r: SliceRun = { slice, pt, criterion: crit, trace: steps, net: current };
-        setEvolution(null);
-        if (compare) {
-          const visible = slice.criterion.places;
-          const f = interleavingSystem(pt, { maxStates: limit, signal });
-          const fs = stubbornSystem(pt, { maxStates: limit, signal, visible });
-          r.full = { states: f.markings.length, complete: f.complete, stubborn: fs.markings.length };
-          const vis = visible.map((p) => slice.placeMap[p]).filter((p) => p >= 0);
-          const s = interleavingSystem(slice.pt, { maxStates: limit, signal });
-          const ss = stubbornSystem(slice.pt, { maxStates: limit, signal, visible: vis });
-          r.sliced = { states: s.markings.length, complete: s.complete, stubborn: ss.markings.length };
-        }
-        setRun(r);
-      } catch (e) {
-        if ((e as Error).name !== "AbortError") setError((e as Error).message);
-      }
-      setBusy(false);
+  const go = (compare: boolean) =>
+    work(async () => {
+      const net = useStore.getState().net;
+      const inFormula = formula.trim() ? criterionFromCtl(formula) : { places: [], transitions: [] };
+      const places = [...readNames(criterion, choices.map((c) => c.value)), ...inFormula.places];
+      const { transitions } = inFormula;
+      if (!places.length && !transitions.length) throw new Error("Give the criterion: places, or a CTL formula whose places it takes.");
+      const input = { net, criterion: { places, transitions }, algorithm, trace: info.needsTrace ? readNames(trace, transitionChoices(net)) : undefined };
+      const result = await ask("slice", { ...input, compare: compare ? limit : undefined });
+      setEvolution(null);
+      setRun({ ...result, ...input });
     });
-  };
 
   const kept = (slice: NetSlice): string[] => {
     const ids = new Set<string>();
@@ -160,55 +99,24 @@ export function SlicingDialog({ Modal, close }: { Modal: ModalType; close: () =>
     void openDerived(sliceToNet(slice, `${useStore.getState().net.name || "net"} (${info.label} slice)`), slice.pt.unfolded, `Opened the slice: ${slice.stats.places} places, ${slice.stats.transitions} transitions`);
 
   /** Survey Sec. 8.3: does the change since the last slice touch it, or does the property need checking again? */
-  const checkEvolution = (prev: SliceRun) => {
-    setError(null);
-    try {
-      const current = useStore.getState().net;
-      const after = toPTNet(current);
-      if (after.errors.length) throw new Error(`The net has errors: ${after.errors[0]}`);
-      const result = evolutionImpact(prev.pt, after, prev.criterion, { algorithm: prev.slice.algorithm, trace: prev.trace });
-      setEvolution({ result, net: current });
-    } catch (e) {
-      setError((e as Error).message);
-    }
-  };
+  const checkEvolution = (prev: SliceRun) =>
+    work(async () => {
+      const net = useStore.getState().net;
+      setEvolution({ result: await ask("change", { before: prev.net, after: net, criterion: prev.criterion, algorithm: prev.slice.algorithm, trace: prev.trace }), net });
+    });
 
   /** Survey Algs 5 and 6: divide the net into invariant slices (Lee et al.) or concurrency sets (Chang et al.). */
-  const divide = (kind: "lee" | "chang") => {
-    setBusy(true);
-    setError(null);
-    abort.current = new AbortController();
-    const signal = abort.current.signal;
-    later(() => {
-      try {
-        const current = useStore.getState().net;
-        const pt = toPTNet(current);
-        if (pt.errors.length) throw new Error(`The net has errors: ${pt.errors[0]}`);
-        setParts({ kind, parts: kind === "lee" ? leeSlices(pt, { signal }) : changConcurrencySets(pt, { signal }), pt, net: current });
-      } catch (e) {
-        if ((e as Error).name !== "AbortError") setError((e as Error).message);
-      }
-      setBusy(false);
+  const divide = (kind: "lee" | "chang") =>
+    work(async () => {
+      const net = useStore.getState().net;
+      setParts({ ...(await ask("divide", { net, kind })), kind, net });
     });
-  };
 
-  const partIds = (pt: PTNet, part: SlicePart): string[] => [...new Set([...part.places.flatMap((p) => pt.places[p].elementIds), ...part.transitions.flatMap((t) => pt.transitions[t].elementIds)])];
+  const partIds = (part: SlicePart, places: NodeRef[], transitions: NodeRef[]): string[] => [
+    ...new Set([...part.places.flatMap((p) => places[p].elementIds), ...part.transitions.flatMap((t) => transitions[t].elementIds)]),
+  ];
 
-  const space = (x?: { states: number; complete: boolean; stubborn: number }) =>
-    x ? (
-      <>
-        <td>
-          {fmt(x.states)}
-          {x.complete ? "" : "+"}
-        </td>
-        <td>{fmt(x.stubborn)}</td>
-      </>
-    ) : (
-      <>
-        <td>-</td>
-        <td>-</td>
-      </>
-    );
+  const size = (x: SpaceSize | undefined) => <td>{x ? `${fmt(x.states)}${x.complete ? "" : "+"}` : "-"}</td>;
 
   const slice = run?.slice;
   return (
@@ -245,7 +153,7 @@ export function SlicingDialog({ Modal, close }: { Modal: ModalType; close: () =>
         )}
         <label className="field">
           <span className="field-label">Explore up to (states)</span>
-          <input type="number" min={100} max={5000000} step={1000} value={limit} onChange={(e) => setLimit(Math.min(5000000, Math.max(100, Number(e.target.value) || 100)))} />
+          <NumInput integer min={100} max={5000000} value={limit} onChange={setLimit} />
         </label>
         <p className="muted small span-all">
           {info.kind === "static" ? "Static" : "Dynamic"} slicing for {info.context === "mc" ? "model checking" : info.context === "testing" ? "testing" : "model checking and testing"}. Preserves: {info.preserves}. ({info.source})
@@ -253,15 +161,15 @@ export function SlicingDialog({ Modal, close }: { Modal: ModalType; close: () =>
       </div>
       <div className="rg-head">
         {busy ? (
-          <button className="small" onClick={() => abort.current?.abort()}>
+          <button className="small" onClick={stop}>
             Stop
           </button>
         ) : (
           <>
-            <button className="small primary" onClick={() => go(false)} data-testid="slice-run">
+            <button className="small primary" onClick={() => void go(false)} data-testid="slice-run">
               Slice
             </button>
-            <button className="small" onClick={() => go(true)}>
+            <button className="small" onClick={() => void go(true)}>
               Slice and compare state spaces
             </button>
           </>
@@ -274,7 +182,7 @@ export function SlicingDialog({ Modal, close }: { Modal: ModalType; close: () =>
           {run!.net !== net && (
             <div className="evolution">
               <p className="warn-text small">The model changed since this slice. Press Slice again, or find out whether the change matters for the criterion.</p>
-              <button className="small" onClick={() => checkEvolution(run!)} data-testid="slice-evolution">
+              <button className="small" disabled={busy} onClick={() => void checkEvolution(run!)} data-testid="slice-evolution">
                 Does this change need a new check?
               </button>
             </div>
@@ -316,14 +224,16 @@ export function SlicingDialog({ Modal, close }: { Modal: ModalType; close: () =>
                 <td>{slice.stats.originalPlaces}</td>
                 <td>{slice.stats.originalTransitions}</td>
                 <td>{slice.stats.originalArcs}</td>
-                {space(run!.full)}
+                {size(run!.full?.all)}
+                {size(run!.full?.stubborn)}
               </tr>
               <tr>
                 <td>Slice</td>
                 <td>{slice.stats.places}</td>
                 <td>{slice.stats.transitions}</td>
                 <td>{slice.stats.arcs}</td>
-                {space(run!.sliced)}
+                {size(run!.sliced?.all)}
+                {size(run!.sliced?.stubborn)}
               </tr>
             </tbody>
           </table>
@@ -345,7 +255,7 @@ export function SlicingDialog({ Modal, close }: { Modal: ModalType; close: () =>
             <button className="small" onClick={() => openSlice(slice)}>
               Open the slice as a new net
             </button>
-            <button className="small" onClick={() => downloadText(`${net.name || "net"}-slice.pnml`, exportPnml(sliceToNet(slice)), "application/xml", "pnml")}>
+            <button className="small" onClick={() => downloadText(fileNameFor(net.name, "-slice.pnml"), exportPnml(sliceToNet(slice)), "application/xml", "pnml")}>
               Export the slice (PNML)
             </button>
           </div>
@@ -358,10 +268,10 @@ export function SlicingDialog({ Modal, close }: { Modal: ModalType; close: () =>
           reach a communication transition, for test generation.
         </p>
         <div className="rg-head">
-          <button className="small" disabled={busy} onClick={() => divide("lee")} data-testid="slice-lee">
+          <button className="small" disabled={busy} onClick={() => void divide("lee")} data-testid="slice-lee">
             Invariant slices
           </button>
-          <button className="small" disabled={busy} onClick={() => divide("chang")} data-testid="slice-chang">
+          <button className="small" disabled={busy} onClick={() => void divide("chang")} data-testid="slice-chang">
             Concurrency sets
           </button>
         </div>
@@ -385,11 +295,11 @@ export function SlicingDialog({ Modal, close }: { Modal: ModalType; close: () =>
                   {parts.parts.map((part, i) => (
                     <tr key={i}>
                       <td>{i + 1}</td>
-                      <td>{part.places.map((p) => parts.pt.places[p].name).join(", ") || "none"}</td>
-                      <td>{part.transitions.map((t) => parts.pt.transitions[t].name).join(", ") || "none"}</td>
+                      <td>{part.places.map((p) => parts.places[p].name).join(", ") || "none"}</td>
+                      <td>{part.transitions.map((t) => parts.transitions[t].name).join(", ") || "none"}</td>
                       <td className="muted">{part.reason}</td>
                       <td>
-                        <button className="small" disabled={parts.net !== net} onClick={() => showHighlighted(partIds(parts.pt, part))}>
+                        <button className="small" disabled={parts.net !== net} onClick={() => showHighlighted(partIds(part, parts.places, parts.transitions))}>
                           Highlight
                         </button>
                       </td>
@@ -429,11 +339,6 @@ interface FrameworkMemo {
   history: { n: number; fulfilled: Fulfilled; failing: number; total: number; at: string }[];
 }
 let fwMemo: FrameworkMemo | null = null;
-
-const sameNet = (n: Net) => {
-  const s = useStore.getState();
-  return n === s.net || s.past.includes(n) || s.future.includes(n);
-};
 
 const FULFILLED_TEXT: Record<Fulfilled, string> = { yes: "Yes", no: "No", unknown: "Unknown" };
 
@@ -536,7 +441,7 @@ function TraceView({ v, run, stale }: { v: FrameworkResult["verdicts"][number]; 
 /** The framework of Fig. 1 of the chapter, end to end, with the state-space sizes of Figs 11 and 12 and the loop back to modelling. */
 export function FrameworkDialog({ Modal, close }: { Modal: ModalType; close: () => void }) {
   const net = useStore((s) => s.net);
-  const remembered = fwMemo?.run && sameNet(fwMemo.run.net) ? fwMemo : null;
+  const remembered = fwMemo?.run && ofThisModel(fwMemo.run.net) ? fwMemo : null;
   const [formulas, setFormulas] = useState(() => remembered?.formulas ?? (net.name.includes("4.10") || net.name.includes("Fig. 7") ? CHAPTER_PROPERTIES.join("\n") : ""));
   const [algorithm, setAlgorithm] = useState<SlicingAlgorithm>(remembered?.algorithm ?? "abstract");
   const [semantics, setSemantics] = useState<CheckSemantics>(remembered?.semantics ?? "single");
@@ -550,40 +455,26 @@ export function FrameworkDialog({ Modal, close }: { Modal: ModalType; close: () 
     }
   }, [net, semantics]);
   const [limit, setLimit] = useState(remembered?.limit ?? 200000);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { ask, work, stop, busy, error } = useBackground();
   const [result, setResult] = useState<FrameworkRun | null>(remembered?.run ?? null);
   const [history, setHistory] = useState<FrameworkMemo["history"]>(remembered?.history ?? []);
   const [open, setOpen] = useState<string | null>(null);
-  const abort = useRef<AbortController | null>(null);
   useEffect(() => {
     fwMemo = { formulas, algorithm, semantics, limit, run: result, history };
   }, [formulas, algorithm, semantics, limit, result, history]);
 
-  const go = () => {
-    setBusy(true);
-    setError(null);
-    abort.current = new AbortController();
-    later(() => {
-      try {
-        const current = useStore.getState().net;
-        const list = formulas
-          .split("\n")
-          .map((f) => f.trim())
-          .filter(Boolean);
-        if (!list.length) throw new Error("Write at least one CTL property (one per line). Its places form the slicing criterion.");
-        const r = runFramework(current, { formulas: list, algorithm, semantics, maxStates: limit, signal: abort.current?.signal });
-        const n = (history.at(-1)?.n ?? 0) + 1;
-        setResult({ r, net: current, n });
-        setHistory((h) => [...h.slice(-19), { n, fulfilled: r.fulfilled, failing: r.verdicts.filter((v) => v.fulfilled === "no").length, total: r.verdicts.length, at: new Date().toLocaleTimeString() }]);
-        // Open the first counterexample: it is what the user goes back to the model with.
-        setOpen(r.verdicts.find((v) => v.fulfilled === "no" && v.trace)?.formula ?? null);
-      } catch (e) {
-        if ((e as Error).name !== "AbortError") setError((e as Error).message);
-      }
-      setBusy(false);
+  const go = () =>
+    work(async () => {
+      const net = useStore.getState().net;
+      const list = [...new Set(formulas.split("\n").map((f) => f.trim()))].filter(Boolean);
+      if (!list.length) throw new Error("Write at least one CTL property (one per line). Its places form the slicing criterion.");
+      const r = await ask("framework", { net, formulas: list, algorithm, semantics, maxStates: limit });
+      const n = (history[history.length - 1]?.n ?? 0) + 1;
+      setResult({ r, net, n });
+      setHistory((h) => [...h.slice(-19), { n, fulfilled: r.fulfilled, failing: r.verdicts.filter((v) => v.fulfilled === "no").length, total: r.verdicts.length, at: new Date().toLocaleTimeString() }]);
+      // Open the first counterexample: it is what the user goes back to the model with.
+      setOpen(r.verdicts.find((v) => v.fulfilled === "no" && v.trace)?.formula ?? null);
     });
-  };
 
   const r = result?.r;
   const stale = !!result && result.net !== net;
@@ -625,14 +516,14 @@ export function FrameworkDialog({ Modal, close }: { Modal: ModalType; close: () 
           </select>
         </label>
         <label>
-          up to <input type="number" min={100} max={5000000} step={1000} value={limit} onChange={(e) => setLimit(Math.max(100, Number(e.target.value) || 100))} style={{ width: 110 }} /> states
+          up to <NumInput integer min={100} max={5000000} value={limit} onChange={setLimit} style={{ width: 110 }} /> states
         </label>
         {busy ? (
-          <button className="small" onClick={() => abort.current?.abort()}>
+          <button className="small" onClick={stop}>
             Stop
           </button>
         ) : (
-          <button className="small primary" onClick={go} disabled={!!maximalBlocked} data-testid="framework-run">
+          <button className="small primary" onClick={() => void go()} disabled={!!maximalBlocked} data-testid="framework-run">
             {result ? (stale ? "Run again on the changed model" : "Run again") : "Run"}
           </button>
         )}
@@ -658,7 +549,7 @@ export function FrameworkDialog({ Modal, close }: { Modal: ModalType; close: () 
           <div className={`fw-outcome ${r.fulfilled}`} role="status" data-testid="framework-outcome">
             <b>Property fulfilled? {FULFILLED_TEXT[r.fulfilled]}.</b> <span className="muted">({r.semantics === "maximal" ? "maximal steps" : "single steps"})</span>{" "}
             {r.fulfilled === "yes"
-              ? `All ${r.verdicts.length === 1 ? "the property holds" : `${r.verdicts.length} properties hold`}: the model meets its requirements.`
+              ? `${r.verdicts.length === 1 ? "The property holds" : `All ${r.verdicts.length} properties hold`}: the model meets its requirements.`
               : r.fulfilled === "no"
                 ? `${failing.length} of ${r.verdicts.length} ${r.verdicts.length === 1 ? "property fails" : "properties fail"}. Back to modelling: replay the counterexample, change the model, then run again.`
                 : "Some properties could not be decided within the state limit and no slice could stand in for the whole net. Raise the limit, or pick a slicing algorithm that preserves them."}

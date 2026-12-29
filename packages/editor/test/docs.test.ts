@@ -7,7 +7,7 @@ import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { Block, Inline, inlineText, parseInline, parseMarkdown, slugify } from "../src/docs/markdown";
-import { DOC_PAGES, assetUrl, buildDocs, loadDocs, resolveLink, searchDocs, snippet, words } from "../src/docs/content";
+import { DOC_PAGES, assetUrl, buildDocs, loadDocs, resolveLink, searchDocs, sectionOf, sectionUrl, snippet, words } from "../src/docs/content";
 import { Blocks } from "../src/docs/DocsDialog";
 
 const DOCS = fileURLToPath(new URL("../../../docs/", import.meta.url));
@@ -94,6 +94,19 @@ describe("the documentation pages", () => {
         }
       }
     expect(broken).toEqual([]);
+  });
+
+  it("a link to a section can be given to others", () => {
+    const site = { protocol: "https:", origin: "https://nets.example", pathname: "/studio/" };
+    const url = sectionUrl("ctl", "chapter-6-the-construction-φ", site);
+    expect(url).toBe("https://nets.example/studio/#docs/ctl/chapter-6-the-construction-%CF%86");
+    expect(sectionOf(new URL(url).hash)).toEqual({ page: "ctl", anchor: "chapter-6-the-construction-φ" });
+    expect(sectionOf("#docs/editor")).toEqual({ page: "editor", anchor: "" });
+    for (const other of ["", "#", "#docs/", "#docs/nowhere", "#other/editor"]) expect(sectionOf(other)).toBeNull();
+    expect(sectionOf("#docs/editor/%")).toEqual({ page: "editor", anchor: "" });
+    // The desktop app's own address means nothing to others.
+    const disk = { protocol: "file:", origin: "null", pathname: "/opt/Donwinne/index.html" };
+    expect(sectionUrl("ctl", "operators", disk)).toBe("https://github.com/navin-hariharan/Donwinne/blob/main/docs/ctl.md#operators");
   });
 
   // Links to source files open on GitHub. They can only be checked in a full checkout: a Docker build

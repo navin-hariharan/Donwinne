@@ -4,12 +4,15 @@ import { CtlDialog } from "./CtlDialog";
 import { FrameworkDialog, SlicingDialog } from "./SlicingDialog";
 import { DocsDialog } from "./docs/DocsDialog";
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { Binding, Marking, NET_CLASS_LABELS, NetClass, Point, enabledBindings, fire, initialMarking, markingKey, showBinding, showTokens } from "@pns/core";
-import { cmdOpen, cmdOpenExample, cmdOpenRecent, exportData, svgToPng } from "./fileOps";
+import { NET_CLASS_LABELS, NetClass, Point, showTokens, timeBase } from "@pns/core";
+import { cmdOpen, cmdOpenExample, cmdOpenRecent, exportData, fileNameFor, svgToPng } from "./fileOps";
 import { EXAMPLES, exampleClass } from "./examples";
 import { classInEdition } from "./edition";
 import { RGGraph, RGNode, RG_GRAPH_LIMIT, layoutRG } from "./RGGraph";
 import { RG_PICTURE_LIMIT, rgCsv, rgDot, rgSvg } from "./rgExport";
+import { ReachabilityGraph, edgesFrom, exploreStates, wayTo } from "./reachability";
+import { NumInput } from "./NumInput";
+import { replayable } from "./ctl";
 import { WATERMARK_HEIGHT } from "./watermark";
 import { APP_VERSION } from "./version";
 import { FTIcon, Icon, MOD } from "./Toolbar";
@@ -79,8 +82,25 @@ export function Dialogs() {
       return <FrameworkDialog Modal={Modal} close={close} />;
     case "docs":
       return <DocsDialog close={close} />;
+    case "notes":
+      return <NotesDialog />;
   }
   return null;
+}
+
+/** What an opened or exported file could not keep, point by point. */
+function NotesDialog() {
+  const notes = useStore((s) => s.notes);
+  if (!notes) return null;
+  return (
+    <Modal title={notes.title} onClose={close}>
+      <ul>
+        {notes.items.map((n) => (
+          <li key={n}>{n}</li>
+        ))}
+      </ul>
+    </Modal>
+  );
 }
 
 // ---------- new net gallery ----------
@@ -529,101 +549,41 @@ function SearchDialog() {
 
 // ---------- reachability graph ----------
 
-interface RG {
-  states: Marking[];
-  edges: { from: number; to: number; label: string; t: string; b: Binding }[];
-  parent: (number | null)[];
-  parentEdge: (number | null)[];
-  complete: boolean;
-  dead: number[];
-  bound: number;
-  error?: string;
-}
-
-function buildRG(limit: number): RG {
-  const net = useStore.getState().net;
-  const cn = compiled(net);
-  const M0 = initialMarking(cn);
-  const states: Marking[] = [M0];
-  const index = new Map([[markingKey(M0), 0]]);
-  const edges: RG["edges"] = [];
-  const parent: (number | null)[] = [null];
-  const parentEdge: (number | null)[] = [null];
-  const dead: number[] = [];
-  let bound = 0;
-  let complete = true;
-  for (let i = 0; i < states.length; i++) {
-    const M = states[i];
-    for (const m of M) bound = Math.max(bound, m.size);
-    let any = false;
-    for (const t of cn.transitions) {
-      const r = enabledBindings(cn, t.index, M);
-      if (r.error) return { states, edges, parent, parentEdge, complete: false, dead, bound, error: `${t.name}: ${r.error}` };
-      for (const b of r.bindings) {
-        any = true;
-        const N = fire(cn, t.index, b, M);
-        const k = markingKey(N);
-        let j = index.get(k);
-        if (j === undefined) {
-          if (states.length >= limit) {
-            complete = false;
-            continue;
-          }
-          j = states.length;
-          index.set(k, j);
-          states.push(N);
-          parent.push(i);
-          parentEdge.push(edges.length);
-        }
-        edges.push({ from: i, to: j, label: `${t.name}${showBinding(b) ? " " + showBinding(b) : ""}`, t: t.id, b });
-      }
-    }
-    if (!any) dead.push(i);
-  }
-  return { states, edges, parent, parentEdge, complete, dead, bound };
-}
-
 function ReachabilityDialog() {
   const net = useStore((s) => s.net);
   const [limit, setLimit] = useState(5000);
-  const [rg, setRg] = useState<RG | null>(null);
-  const [busy, setBusy] = useState(false);
+  const [rg, setRg] = useState<ReachabilityGraph | null>(null);
+  const [work, setWork] = useState<AbortController | null>(null);
   const cn = compiled(net);
   const run = () => {
     if (cn.problems.some((p) => p.severity === "error")) {
       toast("Fix the problems in the model first", "error");
       return;
     }
-    setBusy(true);
-    setTimeout(() => {
-      try {
-        setRg(buildRG(limit));
-      } catch (e) {
-        toast((e as Error).message, "error");
-      }
-      setBusy(false);
-    }, 10);
+    const abort = new AbortController();
+    setWork(abort);
+    exploreStates(cn, limit, abort.signal)
+      .then(setRg, (e) => toast((e as Error).message, "error"))
+      .finally(() => setWork(null));
+    return () => abort.abort();
   };
   useEffect(run, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   const showState = (i: number) => {
-    if (!rg) return;
+    if (!rg || !replayable(net)) return;
     // Replay the path from the initial marking in the token game.
-    const path: number[] = [];
-    for (let s: number | null = i; s !== null && rg.parentEdge[s] !== null; s = rg.parent[s]) path.unshift(rg.parentEdge[s]!);
     close();
     startSimulation();
     const st = useStore.getState();
     if (st.mode !== "simulate") return;
-    const sim = [...st.sim];
-    for (const e of path) {
-      const ed = rg.edges[e];
-      sim.push({ marking: rg.states[ed.to], label: ed.label, transitionId: ed.t });
-    }
+    const sim = [...st.sim, ...wayTo(rg, i).map((e) => ({ marking: rg.states[e.to], label: e.label, transitionId: e.t }))];
     useStore.setState({ sim, simIndex: sim.length - 1 });
   };
 
-  const placeCols = cn.places.filter((p, i, arr) => arr.findIndex((q) => q.slot === p.slot) === i);
+  const placeCols = useMemo(() => {
+    const seen = new Set<number>();
+    return cn.places.filter((p) => !seen.has(p.slot) && !!seen.add(p.slot));
+  }, [cn]);
   const showRows = rg ? rg.states.slice(0, 300) : [];
   // Small graphs are easiest to read drawn; big ones as a table.
   const [view, setView] = useState<"graph" | "table" | null>(null);
@@ -636,22 +596,22 @@ function ReachabilityDialog() {
         .filter((p) => M[p.slot].size > 0)
         .map((p) => (cn.coloured ? `${p.name}:${showTokens(cn, M[p.slot])}` : M[p.slot].size === 1 ? p.name : `${p.name}:${M[p.slot].size}`))
         .join(" "),
-      dead: rg.dead.includes(i),
+      dead: rg.dead.has(i),
     }));
-    return { nodes, edges: rg.edges.map((e) => ({ from: e.from, to: e.to, label: e.label })) };
+    return { nodes, edges: rg.edges };
   }, [rg]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const exportRG = async (kind: "svg" | "png" | "dot" | "csv") => {
     if (!rg || !graph) return;
-    const base = `${net.name || "net"}-reachability`;
+    const base = fileNameFor(net.name, "-reachability");
     try {
       if (kind === "dot") return await exportData(`${base}.dot`, rgDot(graph.nodes, graph.edges, net.name), "text/vnd.graphviz", [{ name: "GraphViz DOT", extensions: ["dot", "gv"] }]);
       if (kind === "csv") {
         const states = rg.states.map((M, i) => ({
           name: graph.nodes[i].name,
           tokens: placeCols.map((p) => showTokens(cn, M[p.slot]) || "0"),
-          dead: rg.dead.includes(i),
-          next: rg.edges.filter((e) => e.from === i).map((e) => `${e.label}->M${e.to}`),
+          dead: rg.dead.has(i),
+          next: edgesFrom(rg, i).map((e) => `${e.label}->M${e.to}`),
         }));
         return await exportData(`${base}.csv`, rgCsv(placeCols.map((p) => p.name), states), "text/csv", [{ name: "CSV table", extensions: ["csv"] }]);
       }
@@ -667,13 +627,19 @@ function ReachabilityDialog() {
     <Modal title="Reachability graph" onClose={close} wide>
       <div className="rg-head">
         <label>
-          Stop after{" "}
-          <input type="number" min={10} max={200000} value={limit} onChange={(e) => setLimit(Math.max(10, Number(e.target.value) || 10))} style={{ width: 90 }} /> states
+          Stop after <NumInput min={10} max={200000} integer value={limit} onChange={setLimit} style={{ width: 90 }} /> states
         </label>
-        <button className="small" onClick={run} disabled={busy}>
-          {busy ? "Exploring…" : "Explore again"}
-        </button>
+        {work ? (
+          <button className="small" onClick={() => work.abort()}>
+            Exploring… Stop
+          </button>
+        ) : (
+          <button className="small" onClick={run}>
+            Explore again
+          </button>
+        )}
       </div>
+      {(net.netClass === "timed" || timeBase(net.netClass)) && <p className="muted small">The graph leaves out times and rates: it shows everything the tokens allow.</p>}
       {rg && (
         <>
           {rg.error && <p className="error-text">{rg.error}</p>}
@@ -687,7 +653,7 @@ function ReachabilityDialog() {
               <span>edges</span>
             </div>
             <div className="stat">
-              <b>{rg.dead.length}</b>
+              <b>{rg.dead.size}</b>
               <span>dead states</span>
             </div>
             <div className="stat">
@@ -695,12 +661,12 @@ function ReachabilityDialog() {
               <span>max tokens in one place</span>
             </div>
             <div className="stat">
-              <b>{rg.complete ? (rg.dead.length ? "No" : "Yes") : "?"}</b>
+              <b>{rg.dead.size ? "No" : rg.complete ? "Yes" : "?"}</b>
               <span>deadlock-free</span>
             </div>
           </div>
           <div className="rg-head">
-            <p className="muted small">Click a state to replay the path to it in the token game. Dead states are marked{shownView === "graph" ? " in red; M0 is the initial marking" : ""}.</p>
+            <p className="muted small">{net.netClass === "timed" ? "" : "Click a state to replay the path to it in the token game. "}Dead states are marked{shownView === "graph" ? " in red; M0 is the initial marking" : ""}.</p>
             <div className="seg rg-view" role="group" aria-label="Show as">
               <button className={`small ${shownView === "graph" ? "on" : ""}`} aria-pressed={shownView === "graph"} onClick={() => setView("graph")} data-testid="rg-view-graph">
                 Graph
@@ -741,7 +707,7 @@ function ReachabilityDialog() {
               </thead>
               <tbody>
                 {showRows.map((M, i) => (
-                  <tr key={i} className={rg.dead.includes(i) ? "dead" : ""} onClick={() => showState(i)}>
+                  <tr key={i} className={rg.dead.has(i) ? "dead" : ""} onClick={() => showState(i)}>
                     <td>{i === 0 ? "M0" : i}</td>
                     {placeCols.map((p) => (
                       <td key={p.id} className="mono">
@@ -749,11 +715,10 @@ function ReachabilityDialog() {
                       </td>
                     ))}
                     <td className="small">
-                      {rg.edges
-                        .filter((e) => e.from === i)
+                      {edgesFrom(rg, i)
                         .slice(0, 6)
                         .map((e) => `${e.label}→${e.to}`)
-                        .join(", ") || "dead"}
+                        .join(", ") || (rg.dead.has(i) ? "dead" : "…")}
                     </td>
                   </tr>
                 ))}

@@ -363,7 +363,7 @@ describe("PNML import from other tools", () => {
       ["Col", "1`g"],
       ["Dot", "1`dot"],
     ]);
-    expect(net.transitions[0].guard).toBe("(c <> g)");
+    expect(net.transitions[0].guard).toBe("c <> g");
     expect(net.arcs.map((a) => a.inscription)).toEqual(["1`c", "1`succ(c)"]);
     expect(errors(net)).toEqual([]);
   });
@@ -386,7 +386,7 @@ describe("PNML import from other tools", () => {
     expect(net.arcs[0].inscription).toBe("1");
     expect(net.declarations).toEqual({ colourSets: [], variables: [], constants: [] });
     expect(warnings).toHaveLength(1);
-    expect(warnings[0]).toMatch(/the term <cardinalityof> in an arc inscription.*imported as a place\/transition net/);
+    expect(warnings[0]).toMatch(/the term <cardinalityof> in the inscription of the arc from p to t.*imported as a place\/transition net/);
   });
 });
 

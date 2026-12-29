@@ -1,5 +1,6 @@
-// PNML import: lossless for files written by exportPnml, lenient for P/T and symmetric nets
-// written by other tools (PIPE, TINA, Snoopy, CPN-style PNML exports, ...).
+// PNML import: lossless for files written by exportPnml, and as much as possible of the files of
+// other tools: P/T and symmetric nets of the standard, and the ways in which TAPAAL, PIPE, pm4py and
+// others write what the standard has no elements for (special arcs, attributes instead of labels).
 
 import {
   Arc,
@@ -23,8 +24,10 @@ import {
   isColoured,
   newId,
 } from "@pns/core";
-import { FT_NODE_TYPES, NET_CLASSES, SOUND_INSTRUMENTS, TRANSITION_KINDS, checkStructure } from "./native";
-import { OLD_TOOL_NAMES, TOOL_NAME } from "./pnml-export";
+import { FT_NODE_TYPES, NET_CLASSES, SOUND_INSTRUMENTS, TRANSITION_KINDS, isColour, validateNet } from "./native";
+import { OLD_TOOL_NAMES, TOOL_NAME, labelPosition } from "./pnml-export";
+import { PnmlTerms, Unsupported, bare, identifier } from "./pnml-terms";
+import { Warn } from "./text-common";
 import { DomParserOption, XNode, attr, kid, kids, local, parseXml, path, text } from "./xml";
 
 export interface PnmlImportResult {
@@ -50,11 +53,16 @@ export function netClassFromPnml(type: string | undefined, arcKinds: Iterable<Ar
   return "pt";
 }
 
-class Unsupported extends Error {}
-
-interface RawNode {
+/** A place, transition or arc of the file, or a reference to a place or transition. */
+interface Item {
   el: XNode;
   kind: "place" | "transition" | "arc" | "referencePlace" | "referenceTransition";
+  /** What the element of an arc says by its name: the ends and the kind. */
+  source?: string;
+  target?: string;
+  arcKind?: ArcKind;
+  /** An element of our own block, with its place in the list. */
+  index?: number;
 }
 
 export function importPnmlWithWarnings(xml: string, parser?: DomParserOption): PnmlImportResult {
@@ -64,11 +72,13 @@ export function importPnmlWithWarnings(xml: string, parser?: DomParserOption): P
   const nets = kids(root, "net");
   if (!nets.length) throw new Error("This PNML file contains no <net>.");
   const warnings: string[] = [];
+  const seen = new Set<string>();
   const warn = (w: string) => {
-    if (!warnings.includes(w)) warnings.push(w);
+    if (!seen.has(w)) warnings.push(w);
+    seen.add(w);
   };
   if (nets.length > 1) warn(`The file contains ${nets.length} nets; only the first one was imported.`);
-  return { net: importNet(nets[0], warn), warnings };
+  return { net: importNet(nets[0], kids(root, "constant"), warn), warnings };
 }
 
 function ourTool(n: XNode | undefined): XNode | undefined {
@@ -79,28 +89,80 @@ function toolText(n: XNode, name: string): string | undefined {
   return text(kid(ourTool(n), name));
 }
 
-function importNet(netEl: XNode, warn: (w: string) => void): Net {
+/** The nodes and arcs of the net itself and of all (nested) pages, in document order. */
+function itemsOf(container: XNode, out: Item[] = []): Item[] {
+  for (const el of kids(container)) {
+    const name = local(el);
+    switch (name) {
+      case "page":
+        itemsOf(el, out);
+        break;
+      case "place":
+      case "transition":
+      case "arc":
+      case "referencePlace":
+      case "referenceTransition":
+        // Places and arcs that only show other tools what they have no element for.
+        if (toolText(el, "helper") !== "true") out.push({ el, kind: name });
+        break;
+      // Older TAPAAL files have an element for each kind of arc.
+      case "inputArc":
+      case "outputArc":
+        out.push({ el, kind: "arc", arcKind: "normal" });
+        break;
+      case "inhibitorArc":
+        out.push({ el, kind: "arc", arcKind: "inhibitor" });
+        break;
+      case "transportArc":
+        out.push({ el, kind: "arc", arcKind: "normal", target: attr(el, "transition") ?? "" });
+        out.push({ el, kind: "arc", arcKind: "normal", source: attr(el, "transition") ?? "" });
+        break;
+    }
+  }
+  return out;
+}
+
+/** The <declaration> elements of a net and its pages. */
+function declarationsOf(container: XNode): XNode[] {
+  return kids(container).flatMap((c) => (local(c) === "declaration" ? [c] : local(c) === "page" ? declarationsOf(c) : []));
+}
+
+/** What our own block holds back from other tools goes to its places in the list again. */
+function merged(items: Item[], drawing: Item[]): Item[] {
+  const out: Item[] = [];
+  let i = 0;
+  for (const d of drawing) {
+    while (i < items.length && out.length < d.index!) out.push(items[i++]);
+    out.push(d);
+  }
+  while (i < items.length) out.push(items[i++]);
+  return out;
+}
+
+/** A node or arc of our own block. */
+function drawnItem(el: XNode): Item {
+  const kind = local(el) === "link" ? "arc" : attr(el, "kind") === "transition" ? "transition" : "place";
+  return { el, kind, index: num(attr(el, "index")) ?? Infinity };
+}
+
+const isLabel = (n: XNode) => ["text", "name", "graphics", "toolspecific"].includes(local(n));
+/** The sort or term of a label. */
+const structureOf = (label: XNode | undefined) => label && kids(kid(label, "structure") ?? label).find((c) => !isLabel(c));
+
+/** A text of the file for a message: in one line, and not too long. */
+function quoted(s: string): string {
+  const line = s.replace(/\s+/g, " ");
+  return `"${line.length > 60 ? `${line.slice(0, 57)}...` : line}"`;
+}
+
+function importNet(netEl: XNode, constants: XNode[], warn: Warn): Net {
   const type = attr(netEl, "type") ?? "";
   const netTool = ourTool(netEl);
   const ours = !!netTool;
 
-  // Gather nodes from the net itself and all (nested) pages, in document order.
-  const raw: RawNode[] = [];
-  const collect = (container: XNode) => {
-    for (const c of kids(container)) {
-      const name = local(c);
-      if (name === "page") collect(c);
-      else if (
-        name === "place" ||
-        name === "transition" ||
-        name === "arc" ||
-        name === "referencePlace" ||
-        name === "referenceTransition"
-      )
-        raw.push({ el: c, kind: name });
-    }
-  };
-  collect(netEl);
+  const drawing = kid(netTool, "drawing") ? kids(kid(netTool, "drawing")!).map(drawnItem) : [];
+  const all = itemsOf(netEl);
+  const items = (kind: Item["kind"]) => merged(all.filter((r) => r.kind === kind), drawing.filter((r) => r.kind === kind));
 
   let netClassHint: NetClass | undefined;
   const toolClass = text(kid(netTool, "netClass"));
@@ -108,15 +170,64 @@ function importNet(netEl: XNode, warn: (w: string) => void): Net {
     if (NET_CLASSES.includes(toolClass as NetClass)) netClassHint = toolClass as NetClass;
     else warn(`Unknown net class "${toolClass}" in the file; the class was guessed instead.`);
   }
-  const coloured = netClassHint ? isColoured(netClassHint) : HIGH_LEVEL.test(type);
+  // Some tools give coloured nets the type of P/T nets. One that only knows black tokens is a P/T net.
+  const declared = declarationsOf(netEl);
+  const sorts = declared.flatMap((d) => kids(path(d, "structure", "declarations") ?? d, "namedsort"));
+  const coloured = netClassHint ? isColoured(netClassHint) : HIGH_LEVEL.test(type) || sorts.some((s) => !kid(s, "dot"));
   if (!ours && type && !coloured && !/ptnet|p\/?t|place.?transition/i.test(type))
     warn(`Unrecognised PNML net type "${type}"; the net was read as a place/transition net.`);
+  const toolDeclarations = readToolDeclarations(netTool);
+  /** For the nets of other tools: their sorts and terms. Ours have the declarations and texts as they are. */
+  const terms = coloured && !toolDeclarations ? new PnmlTerms(declared, warn) : undefined;
+  /** The first thing that has no counterpart here. */
+  let failed = "";
 
-  const hl = coloured ? new HighLevel(netEl, netTool, ours, warn) : null;
+  /** The text of a high-level label: its structure as an expression, or else its text. */
+  const annotation = (n: XNode, tag: string, what: string, read: (terms: PnmlTerms, t: XNode) => string): string | undefined => {
+    const label = kid(n, tag);
+    const words = text(kid(label, "text"));
+    if (!terms || !label) return words;
+    const structure = structureOf(label);
+    let problem = "";
+    if (structure)
+      try {
+        return read(terms, bare(structure));
+      } catch (e) {
+        if (!(e instanceof Unsupported)) throw e;
+        problem = e.message;
+      }
+    const said = words?.trim();
+    if (!said) {
+      if (problem) failed ||= `${problem} in ${what}`;
+      return undefined;
+    }
+    if (!terms.reads(said)) warn(`The text ${quoted(said)} of ${what} was kept, but has to be put right by hand: ${problem ? `its structure uses ${problem}` : "it uses names or signs that mean nothing here"}.`);
+    return said;
+  };
+
+  /** The colour set of a place. */
+  const placeType = (n: XNode, name: string): string | undefined => {
+    const label = kid(n, "type");
+    const words = text(kid(label, "text"));
+    if (!terms) return words;
+    const structure = structureOf(label);
+    const said = words?.trim();
+    let problem = `the type "${said}" of place ${name}`;
+    try {
+      if (structure) return terms.sort(bare(structure), `the type of place ${name}`);
+    } catch (e) {
+      if (!(e instanceof Unsupported)) throw e;
+      problem = e.message;
+    }
+    if (!structure && !said) return terms.dotSet();
+    const known = terms.colourSets.find((c) => c.name === said);
+    if (!known) failed ||= problem;
+    return known?.name;
+  };
 
   const usedIds = new Set<string>();
-  for (const r of raw) {
-    const id = attr(r.el, "id");
+  for (const { el } of all) {
+    const id = attr(el, "id");
     if (id) usedIds.add(id);
   }
   const genId = (prefix: string) => {
@@ -126,10 +237,17 @@ function importNet(netEl: XNode, warn: (w: string) => void): Net {
     usedIds.add(id);
     return id;
   };
-  const idOf = (r: RawNode, prefix: string) => {
-    const id = attr(r.el, "id");
+  /** Ids that XML does not allow stand in our own block; the file has others instead. */
+  const ownIds = new Map<string, string>();
+  const idOf = ({ el, kind }: Item, prefix: string) => {
+    const id = attr(el, "id");
+    const own = toolText(el, "id");
+    if (own) {
+      if (id) ownIds.set(id, own);
+      return own;
+    }
     if (id) return id;
-    warn(`Some ${r.kind}s had no id; new ids were generated.`);
+    warn(`Some ${kind}s had no id; new ids were generated.`);
     return genId(prefix);
   };
 
@@ -137,71 +255,78 @@ function importNet(netEl: XNode, warn: (w: string) => void): Net {
   const transitions: Transition[] = [];
   const unplaced = new Set<Place | Transition>();
   const refs = new Map<string, { ref: string | undefined; kind: string }>();
-
-  for (const r of raw) {
-    if (r.kind === "referencePlace" || r.kind === "referenceTransition") {
-      const id = attr(r.el, "id");
-      if (id) refs.set(id, { ref: attr(r.el, "ref"), kind: r.kind });
-      else warn("A reference node without an id was ignored.");
-      continue;
-    }
-    if (r.kind === "place") {
-      const id = idOf(r, "p");
-      const pos = readPosition(r.el);
-      const p: Place = { id, name: readName(r.el, ours) ?? id, x: pos?.x ?? 0, y: pos?.y ?? 0, marking: "" };
-      readNodeGraphics(r.el, p);
-      if (!pos) unplaced.add(p);
-      if (hl) {
-        p.marking = hl.annotation(r.el, "hlinitialMarking", `the initial marking of ${p.name}`) ?? "";
-        const cs = hl.placeType(r.el, p.name);
-        if (cs !== undefined) p.colourSet = cs;
-      } else {
-        const tm = toolText(r.el, "marking");
-        p.marking = tm ?? readMarking(r.el, ours, p.name, warn);
-        const tcs = toolText(r.el, "colourSet");
-        if (tcs !== undefined) p.colourSet = tcs;
-      }
-      const cap = toolText(r.el, "capacity") ?? (ours ? undefined : annotText(kid(r.el, "capacity")));
-      if (cap !== undefined && cap.trim() !== "") {
-        const n = Number(cap.trim());
-        if (Number.isInteger(n) && n >= 0) {
-          if (ours || n > 0) p.capacity = n;
-        } else warn(`The capacity "${cap}" of place ${p.name} is not a whole number and was ignored.`);
-      }
-      const logical = toolText(r.el, "logical");
-      if (logical !== undefined) p.logical = logical.trim() === "true";
-      const continuous = toolText(r.el, "continuous");
-      if (continuous !== undefined) p.continuous = continuous.trim() === "true";
-      const fixed = toolText(r.el, "fixed");
-      if (fixed !== undefined) p.fixed = fixed.trim() === "true";
-      const gluing = toolText(r.el, "gluing");
-      if (gluing !== undefined) p.gluing = gluing.trim() === "true";
-      readCommonTool(r.el, p);
-      places.push(p);
-    } else if (r.kind === "transition") {
-      const id = idOf(r, "t");
-      const pos = readPosition(r.el);
-      const t: Transition = { id, name: readName(r.el, ours) ?? id, x: pos?.x ?? 0, y: pos?.y ?? 0 };
-      readNodeGraphics(r.el, t);
-      if (!pos) unplaced.add(t);
-      if (hl) {
-        const g = hl.annotation(r.el, "condition", `the guard of ${t.name}`);
-        if (g !== undefined) t.guard = g;
-      } else {
-        const g = toolText(r.el, "guard");
-        if (g !== undefined) t.guard = g;
-      }
-      const hz = toolText(r.el, "horizontal");
-      if (hz !== undefined) t.horizontal = hz.trim() === "true";
-      readTransitionTool(r.el, t, warn);
-      readCommonTool(r.el, t);
-      transitions.push(t);
-    }
+  for (const { el, kind } of all) {
+    if (kind !== "referencePlace" && kind !== "referenceTransition") continue;
+    const id = attr(el, "id");
+    if (id) refs.set(id, { ref: attr(el, "ref"), kind });
+    else warn("A reference node without an id was ignored.");
   }
 
+  // PIPE writes "Default,1,Red,2" for tokens of several classes. If a net has more than one, they are colours.
+  const classes = ours || coloured ? [] : tokenClasses(all.flatMap(({ el }) => [annotText(kid(el, "initialMarking")), annotText(kid(el, "inscription"))]));
+  const values = new Map(constants.map((c) => [attr(c, "name") ?? "", attr(c, "value") ?? ""]));
+  /** A number of tokens, or tokens by class, or the name of a constant. */
+  const count = (words: string) => (values.has(words.trim()) ? words.trim() : classes.length > 1 ? tokensByClass(words) : naturalFrom(words));
+
+  const labelOffset = ours ? ownOffset : labelReader(all.filter((r) => r.kind === "place" || r.kind === "transition").map((r) => r.el));
+  const readNode = <N extends Place | Transition>(el: XNode, id: string, make: (at: { id: string; name: string; x: number; y: number }) => N): N => {
+    const pos = readPosition(el);
+    const name = readName(el, ours);
+    const node = make({ id, name: ours ? name ?? id : name || id, x: pos?.x ?? 0, y: pos?.y ?? 0 });
+    if (!pos) unplaced.add(node);
+    const colour = readColour(path(el, "graphics", "fill"), warn);
+    if (colour) node.color = colour;
+    return node;
+  };
+
+  for (const r of items("place")) {
+    const { el } = r;
+    const p = readNode(el, idOf(r, "p"), (at): Place => ({ ...at, marking: "" }));
+    const offset = labelOffset(el, labelPosition());
+    if (offset) p.labelOffset = offset;
+    const own = toolText(el, "marking");
+    if (coloured) {
+      const cs = toolText(el, "colourSet") ?? placeType(el, p.name);
+      if (cs !== undefined) p.colourSet = cs;
+      p.marking = own ?? annotation(el, "hlinitialMarking", `the initial marking of ${p.name}`, (t, term) => t.tokens(term, cs)) ?? (terms ? uncolouredMarking(p, terms, readMarking(el, false, p.name, count, warn), warn) : "");
+    } else {
+      p.marking = own ?? readMarking(el, ours, p.name, count, warn);
+      const tcs = toolText(el, "colourSet");
+      if (tcs !== undefined) p.colourSet = tcs;
+      if (classes.length > 1) p.colourSet = TOKEN_CLASSES;
+    }
+    const cap = toolText(el, "capacity") ?? (ours ? undefined : annotText(kid(el, "capacity")));
+    if (cap !== undefined && cap.trim() !== "") {
+      const n = Number(cap.trim());
+      if (Number.isSafeInteger(n) && n >= 0) {
+        if (ours || n > 0) p.capacity = n;
+      } else warn(`The capacity "${cap}" of place ${p.name} is not a whole number and was ignored.`);
+    }
+    for (const flag of ["logical", "continuous", "fixed", "gluing"] as const) {
+      const v = toolText(el, flag);
+      if (v !== undefined) p[flag] = v.trim() === "true";
+    }
+    readCommonTool(el, p);
+    places.push(p);
+  }
+  for (const r of items("transition")) {
+    const { el } = r;
+    const t = readNode(el, idOf(r, "t"), (at): Transition => at);
+    const offset = labelOffset(el, labelPosition(t));
+    if (offset) t.labelOffset = offset;
+    const guard = toolText(el, "guard") ?? (coloured ? annotation(el, "condition", `the guard of ${t.name}`, (terms, term) => terms.condition(term)) : undefined);
+    if (guard !== undefined) t.guard = guard;
+    const hz = toolText(el, "horizontal");
+    if (hz !== undefined) t.horizontal = hz.trim() === "true";
+    readTransitionTool(el, t, warn);
+    readCommonTool(el, t);
+    transitions.push(t);
+  }
+  if (!ours) warnAboutTime(all.map((r) => r.el), warn);
+
   // Resolve reference nodes (possibly chained) to the real nodes.
-  const placeIds = new Set(places.map((p) => p.id));
-  const transIds = new Set(transitions.map((t) => t.id));
+  const placeById = new Map(places.map((p) => [p.id, p]));
+  const transitionById = new Map(transitions.map((t) => [t.id, t]));
   const resolve = (id: string): string | undefined => {
     const seen = new Set<string>();
     let cur = id;
@@ -212,72 +337,88 @@ function importNet(netEl: XNode, warn: (w: string) => void): Net {
       if (!next) return undefined;
       cur = next;
     }
-    return placeIds.has(cur) || transIds.has(cur) ? cur : undefined;
+    cur = ownIds.get(cur) ?? cur;
+    return placeById.has(cur) || transitionById.has(cur) ? cur : undefined;
   };
   for (const [id, r] of refs) {
     const target = resolve(id);
     if (!target) warn(`The reference node "${id}" points to "${r.ref ?? ""}", which does not exist; its arcs were dropped.`);
-    else if ((r.kind === "referencePlace") !== placeIds.has(target))
+    else if ((r.kind === "referencePlace") !== placeById.has(target))
       warn(`The ${r.kind} "${id}" points to a node of the wrong type.`);
   }
 
+  const colouredInscription = (el: XNode, a: Arc, place: Place, nameOf: (id: string) => string): string => {
+    const what = `the inscription of the arc from ${nameOf(a.source)} to ${nameOf(a.target)}`;
+    // TAPAAL writes the limit of an inhibitor arc as an attribute, beside a term that names the colour.
+    const limit = a.kind === "inhibitor" && terms ? num(attr(el, "weight")) : undefined;
+    const words = annotation(el, "hlinscription", what, (t, term) => t.tokens(term, place.colourSet, limit) || "empty()");
+    if (!terms || (words !== undefined && !(limit && words.includes("all(")))) return words ?? "";
+    if (words === undefined && terms.isBlack(place.colourSet)) return readInscription(el, false, a.kind, count, warn);
+    if (a.kind !== "inhibitor") return "";
+    // Without a term, or with one for all colours, it counts the tokens of all colours together.
+    if ((limit ?? 1) > 1) warn(`TAPAAL counts the tokens of all colours together at ${what}; here each colour is counted by itself.`);
+    return `${limit ?? 1}\`all(${place.colourSet})`;
+  };
+
   const arcs: Arc[] = [];
-  for (const r of raw) {
-    if (r.kind !== "arc") continue;
-    const id = idOf(r, "a");
-    const src0 = attr(r.el, "source") ?? "";
-    const tgt0 = attr(r.el, "target") ?? "";
-    const source = resolve(src0);
-    const target = resolve(tgt0);
+  const arcIds = new Set([...placeById.keys(), ...transitionById.keys()]);
+  for (const r of items("arc")) {
+    const { el } = r;
+    let id = idOf(r, "a");
+    // Nothing refers to an arc, so in the files of other tools one with a taken id just gets a new one.
+    if (!ours && arcIds.has(id)) id = genId("a");
+    arcIds.add(id);
+    const inDrawing = r.index !== undefined;
+    const end = (which: "source" | "target") => toolText(el, which) ?? r[which] ?? attr(el, which) ?? "";
+    const [src0, tgt0] = [end("source"), end("target")];
+    // Our own block holds ids as they are, and the ends of an arc between copies of a place.
+    const node = (which: "source" | "target", ref: string) => (inDrawing || toolText(el, which) !== undefined ? (placeById.has(ref) || transitionById.has(ref) ? ref : undefined) : resolve(ref));
+    const source = node("source", src0);
+    const target = node("target", tgt0);
     if (!source || !target) {
       if (ours) throw new Error(`Arc "${id}" refers to "${source ? tgt0 : src0}", which is not a place or transition in this net.`);
       warn(`Arc "${id}" connects nodes that do not exist and was dropped.`);
       continue;
     }
-    if (placeIds.has(source) === placeIds.has(target)) {
+    if (placeById.has(source) === placeById.has(target) && netClassHint !== "freestyle") {
       if (ours) throw new Error(`Arc "${id}" must connect a place and a transition.`);
       warn(`Arc "${id}" does not connect a place and a transition and was dropped.`);
       continue;
     }
-    const kind = readArcKind(r.el, warn);
+    const kind = r.arcKind ?? readArcKind(el, warn);
     const a: Arc = { id, source, target, kind, inscription: "" };
-    if (hl) {
-      a.inscription = hl.annotation(r.el, "hlinscription", `an arc inscription`) ?? "";
-    } else {
-      const ti = toolText(r.el, "inscription");
-      a.inscription = ti ?? readInscription(r.el, ours, kind, warn);
-    }
-    const points = readBendPoints(r.el);
+    const words = toolText(el, "inscription") ?? (coloured ? undefined : readInscription(el, ours, kind, count, warn));
+    a.inscription = words ?? colouredInscription(el, a, placeById.get(source) ?? placeById.get(target)!, (id) => (placeById.get(id) ?? transitionById.get(id)!).name);
+    const points = readBendPoints(el);
     if (points.length) a.points = points;
-    const color = attr(path(r.el, "graphics", "line"), "color");
-    if (color) a.color = color;
+    const colour = readColour(path(el, "graphics", "line"), warn);
+    if (colour) a.color = colour;
     arcs.push(a);
   }
 
   layoutUnplaced([...places, ...transitions], unplaced, warn);
 
-  let netClass: NetClass;
-  let declarations: Declarations;
-  if (hl && hl.failed) {
+  let netClass = netClassHint ?? (coloured || classes.length > 1 ? "coloured" : netClassFromPnml(type, arcs.map((a) => a.kind)));
+  let declarations = toolDeclarations ?? emptyDecls();
+  if (terms && failed) {
     warn(
-      `This high-level net uses ${hl.failed} that Donwinne cannot read; ` +
+      `This high-level net uses ${failed} that Donwinne cannot read; ` +
         "it was imported as a place/transition net without colours.",
     );
     netClass = netClassFromPnml(undefined, arcs.map((a) => a.kind));
-    declarations = { colourSets: [], variables: [], constants: [] };
-    const placeEls = new Map(raw.filter((r) => r.kind === "place").map((r) => [attr(r.el, "id"), r.el]));
+    const elements = new Map(items("place").map((r, i) => [places[i].id, r.el]));
     for (const p of places) {
       delete p.colourSet;
-      const el = placeEls.get(p.id);
-      const n = el ? hl.countTokens(el) : 0;
+      const n = countTokens(elements.get(p.id)!, terms);
       p.marking = n ? String(n) : "";
     }
     for (const t of transitions) delete t.guard;
     for (const a of arcs) a.inscription = a.kind === "reset" ? "" : "1";
-  } else {
-    netClass = netClassHint ?? netClassFromPnml(type, arcs.map((a) => a.kind));
-    declarations = hl ? hl.declarations(places) : readToolDeclarations(netTool) ?? emptyDecls();
-  }
+  } else if (terms) {
+    declarations = { colourSets: terms.colourSets, variables: terms.variables, constants: [] };
+  } else if (classes.length > 1) declarations = { colourSets: [{ name: TOKEN_CLASSES, type: "enum", values: classes }], variables: [], constants: [] };
+  // TAPAAL keeps the constants that weights may use beside the net.
+  for (const [name, value] of values) if (!terms && arcs.some((a) => a.inscription === name)) declarations.constants.push({ name, value });
 
   const net: Net = {
     format: "pns/1",
@@ -292,14 +433,12 @@ function importNet(netEl: XNode, warn: (w: string) => void): Net {
   if (comment !== undefined) net.comment = comment;
   const modulus = num(toolText(netEl, "modulus"));
   if (modulus !== undefined && Number.isInteger(modulus) && modulus >= 2) net.modulus = modulus;
-  else if (netClass === "modulo") net.modulus = 2;
   const notes = kid(netTool, "notes");
   if (notes) net.notes = kids(notes, "note").map(readNote);
   const ft = kid(netTool, "faultTree");
   if (ft) net.faultTree = readFaultTree(ft, warn);
-  else if (netClass === "faultTree" || netClass === "extendedFaultTree") net.faultTree = { nodes: [], edges: [] };
-  checkStructure(net);
-  return net;
+  // What was read must be a net that can be saved and opened again.
+  return validateNet(net);
 }
 
 function emptyDecls(): Declarations {
@@ -315,14 +454,46 @@ function annotText(n: XNode | undefined): string | undefined {
   return text(kid(n, "text")) ?? text(kid(n, "value"));
 }
 
-/** Fill colour and name label offset (standard PNML graphics). */
-function readNodeGraphics(n: XNode, node: Place | Transition) {
-  const color = attr(path(n, "graphics", "fill"), "color");
-  if (color) node.color = color;
-  const off = path(n, "name", "graphics", "offset");
-  const x = num(attr(off, "x"));
-  const y = num(attr(off, "y"));
-  if (x !== undefined && y !== undefined && (x !== 0 || y !== 0 || ourTool(n))) node.labelOffset = { x, y };
+/** A colour of the standard graphics, unless it is written in a way that is not understood here. */
+function readColour(n: XNode | undefined, warn: Warn): string | undefined {
+  const colour = attr(n, "color");
+  if (!colour || isColour(colour)) return colour || undefined;
+  warn(`Colours such as "${colour}" are not understood here and were dropped.`);
+  return undefined;
+}
+
+function readPoint(n: XNode | undefined, x = "x", y = "y"): Point | undefined {
+  const at = { x: num(attr(n, x)), y: num(attr(n, y)) };
+  return at.x === undefined || at.y === undefined ? undefined : { x: at.x, y: at.y };
+}
+
+/** Where a label was moved to in our own files. Older ones have it where the standard wants the distance to the node. */
+function ownOffset(n: XNode): Point | undefined {
+  return readPoint(kid(ourTool(n), "labelOffset")) ?? readPoint(path(n, "name", "graphics", "offset"));
+}
+
+/** A label closer than this to the centre of its node would cover it here. */
+const LABEL_CLEARANCE = 28;
+
+/**
+ * Reads where the labels of a file stand, as the distance to where they stand here (`usual`, seen
+ * from the centre of the node). The standard counts from the node; WoPeD writes absolute positions.
+ */
+function labelReader(nodes: XNode[]): (n: XNode, usual: Point) => Point | undefined {
+  const offsetOf = (n: XNode) => readPoint(path(n, "name", "graphics", "offset"));
+  const known = nodes.flatMap((n) => {
+    const [at, offset] = [readPosition(n), offsetOf(n)];
+    return at && offset ? [{ at, offset }] : [];
+  });
+  const absolute = known.length > 1 && known.every(({ at, offset }) => Math.hypot(offset.x - at.x, offset.y - at.y) < Math.hypot(offset.x, offset.y));
+  return (n, usual) => {
+    const offset = offsetOf(n);
+    const from = absolute ? readPosition(n) : { x: 0, y: 0 };
+    if (!offset || !from) return undefined;
+    const [x, y] = [offset.x - from.x, offset.y - from.y];
+    if (Math.hypot(x, y) < LABEL_CLEARANCE || (x === usual.x && y === usual.y)) return undefined;
+    return { x: x - usual.x, y: y - usual.y };
+  };
 }
 
 function readCommonTool(n: XNode, node: Place | Transition) {
@@ -334,7 +505,7 @@ function readCommonTool(n: XNode, node: Place | Transition) {
   if (comment !== undefined) node.comment = comment;
 }
 
-function readTransitionTool(n: XNode, t: Transition, warn: (w: string) => void) {
+function readTransitionTool(n: XNode, t: Transition, warn: Warn) {
   const kind = toolText(n, "kind")?.trim();
   if (kind !== undefined) {
     if (TRANSITION_KINDS.includes(kind as TransitionKind)) t.kind = kind as TransitionKind;
@@ -364,7 +535,7 @@ function readNote(n: XNode): Note {
   return note;
 }
 
-function readFaultTree(ft: XNode, warn: (w: string) => void): FaultTree {
+function readFaultTree(ft: XNode, warn: Warn): FaultTree {
   const nodes: FTNode[] = [];
   for (const n of kids(kid(ft, "nodes") ?? ft, "node")) {
     const type = attr(n, "type") as FTNodeType;
@@ -405,7 +576,7 @@ function readFaultTree(ft: XNode, warn: (w: string) => void): FaultTree {
 
 function readName(n: XNode, ours: boolean): string | undefined {
   const t = annotText(kid(n, "name"));
-  return t === undefined ? undefined : ours ? t : t.trim();
+  return ours ? t : (t ?? attr(n, "name"))?.trim();
 }
 
 function num(s: string | undefined): number | undefined {
@@ -415,29 +586,17 @@ function num(s: string | undefined): number | undefined {
 }
 
 function readPosition(n: XNode): Point | undefined {
-  const pos = path(n, "graphics", "position");
-  const x = num(attr(pos, "x"));
-  const y = num(attr(pos, "y"));
-  return x === undefined || y === undefined ? undefined : { x, y };
+  return readPoint(path(n, "graphics", "position")) ?? readPoint(n, "positionX", "positionY");
 }
 
 function readBendPoints(n: XNode): Point[] {
-  const out: Point[] = [];
+  const points = (els: XNode[], x?: string, y?: string) => els.map((p) => readPoint(p, x, y)).filter((p) => !!p);
   const g = kid(n, "graphics");
-  if (g)
-    for (const p of kids(g, "position")) {
-      const x = num(attr(p, "x"));
-      const y = num(attr(p, "y"));
-      if (x !== undefined && y !== undefined) out.push({ x, y });
-    }
-  if (!out.length) {
-    // PIPE: <arcpath> elements including both end points.
-    const ap = kids(n, "arcpath")
-      .map((p) => ({ x: num(attr(p, "x")), y: num(attr(p, "y")) }))
-      .filter((p): p is Point => p.x !== undefined && p.y !== undefined);
-    out.push(...ap.slice(1, -1));
-  }
-  return out;
+  const out = g ? points(kids(g, "position")) : [];
+  if (out.length) return out;
+  // PIPE and TAPAAL: <arcpath> elements, both ends included.
+  const path = kids(n, "arcpath");
+  return (path.some((p) => attr(p, "xCoord") !== undefined) ? points(path, "xCoord", "yCoord") : points(path)).slice(1, -1);
 }
 
 /** A natural number from a P/T annotation text, accepting PIPE's "Default,3". */
@@ -448,11 +607,34 @@ function naturalFrom(s: string): string | undefined {
   return m ? String(Number(m[1])) : undefined;
 }
 
-function readMarking(n: XNode, ours: boolean, name: string, warn: (w: string) => void): string {
-  const t = annotText(kid(n, "initialMarking"));
+/** The colour set of the token classes of PIPE. */
+const TOKEN_CLASSES = "TokenClass";
+
+/** The numbers of tokens of each class in a label of PIPE, such as "Default,1,Red,2". */
+function classCounts(words: string): [string, number][] {
+  const parts = words.split(",").map((w) => w.trim());
+  const pairs: [string, number][] = [];
+  for (let i = 0; i + 1 < parts.length; i += 2) if (/^\d+$/.test(parts[i + 1]) && /^[^\d]/.test(parts[i])) pairs.push([identifier(parts[i]), Number(parts[i + 1])]);
+  return pairs;
+}
+
+/** The token classes that a net of PIPE really uses. */
+function tokenClasses(labels: (string | undefined)[]): string[] {
+  return [...new Set(labels.flatMap((l) => classCounts(l ?? "")).flatMap(([name, n]) => (n > 0 ? [name] : [])))];
+}
+
+function tokensByClass(words: string): string | undefined {
+  const counts = classCounts(words).filter(([, n]) => n > 0);
+  return counts.length || !/[1-9]/.test(words) ? counts.map(([name, n]) => `${n}\`${name}`).join(" ++ ") : undefined;
+}
+
+type Count = (words: string) => string | undefined;
+
+function readMarking(n: XNode, ours: boolean, name: string, count: Count, warn: Warn): string {
+  const t = annotText(kid(n, "initialMarking")) ?? (ours ? undefined : attr(n, "initialMarking"));
   if (t === undefined) return "";
   if (ours) return t;
-  const v = naturalFrom(t);
+  const v = count(t);
   if (v === undefined) {
     if (t.trim()) warn(`The initial marking "${t.trim()}" of place ${name} is not a number and was kept as text.`);
     return t.trim();
@@ -460,16 +642,43 @@ function readMarking(n: XNode, ours: boolean, name: string, warn: (w: string) =>
   return v === "0" ? "" : v;
 }
 
-function readInscription(n: XNode, ours: boolean, kind: ArcKind, warn: (w: string) => void): string {
-  const t = annotText(kid(n, "inscription"));
-  if (t === undefined) return kind === "reset" ? "" : "1";
-  if (ours) return t;
-  const v = naturalFrom(t);
-  if (v === undefined) {
-    if (t.trim()) warn(`The arc inscription "${t.trim()}" is not a number and was kept as text.`);
-    return t.trim() || (kind === "reset" ? "" : "1");
-  }
-  return v;
+/** The marking of a place of a coloured net that only has a number of tokens. */
+function uncolouredMarking(p: Place, terms: PnmlTerms, marking: string, warn: Warn): string {
+  if (!marking || terms.isBlack(p.colourSet)) return marking;
+  warn(`The initial marking "${marking}" of place ${p.name} names no colours and was dropped.`);
+  return "";
+}
+
+function readInscription(n: XNode, ours: boolean, kind: ArcKind, count: Count, warn: Warn): string {
+  const label = annotText(kid(n, "inscription"));
+  if (ours) return label ?? (kind === "reset" ? "" : "1");
+  // TAPAAL: the weight is an attribute, and so is the inscription, which may also be an interval of time.
+  const words = [attr(n, "weight"), label, attr(n, "inscription")].find((w) => w !== undefined && !INTERVAL.test(w))?.trim();
+  if (!words) return kind === "reset" ? "" : "1";
+  const v = count(words);
+  if (v === undefined) warn(`The arc inscription "${words}" is not a number and was kept as text.`);
+  return v ?? words;
+}
+
+/** An interval of time, perhaps with the number of a transport arc: "[0,inf)" or "[1,2]:1". */
+const INTERVAL = /^\s*([[(])\s*([^,]*),\s*([^)\]]*)([)\]])\s*(:\s*\d+\s*)?$/;
+
+/** Says what of the time and the priorities of TAPAAL and PIPE is lost. */
+function warnAboutTime(items: XNode[], warn: Warn): void {
+  const value = (n: XNode, tag: string) => annotText(kid(n, tag))?.trim();
+  const limited = (interval: string | undefined) => {
+    const [, open, from, to] = INTERVAL.exec(interval ?? "") ?? [];
+    return open !== undefined && !(open === "[" && from.trim() === "0" && to.trim() === "inf");
+  };
+  const transitions = items.filter((n) => local(n) === "transition");
+  const lost = [
+    items.some((n) => limited(attr(n, "inscription"))) && "the ages of tokens that arcs ask for",
+    items.some((n) => !/^\s*(<\s*inf\s*)?$/.test(attr(n, "invariant") ?? "")) && "the age limits of places",
+    transitions.some((n) => attr(n, "urgent") === "true") && "the urgency of transitions",
+    transitions.some((n) => value(n, "timed") === "true" || ![undefined, 1].includes(num(value(n, "rate")))) && "the rates and the timing of transitions",
+    new Set(transitions.map((n) => num(value(n, "priority") ?? attr(n, "priority")) ?? 1)).size > 1 && "the priorities of transitions",
+  ].filter((w) => !!w);
+  if (lost.length) warn(`This file has more than a place/transition net, and that part was dropped: ${lost.join(", ")}.`);
 }
 
 const KIND_NAMES: Record<string, ArcKind> = {
@@ -484,12 +693,16 @@ const KIND_NAMES: Record<string, ArcKind> = {
   equal: "equal",
   equality: "equal",
   modifier: "modifier",
+  // TAPAAL
+  timed: "normal",
+  transport: "normal",
+  tapninhibitor: "inhibitor",
 };
 
-function readArcKind(n: XNode, warn: (w: string) => void): ArcKind {
-  const fromTool = toolText(n, "arcType");
+/** The kind of an arc, which the standard has no word for: PIPE, pm4py and TAPAAL each have their own. */
+function readArcKind(n: XNode, warn: Warn): ArcKind {
   const typeEl = kid(n, "type") ?? kid(n, "arctype") ?? kid(n, "arcType");
-  const raw = fromTool ?? attr(typeEl, "value") ?? annotText(typeEl) ?? (typeEl ? text(typeEl) : undefined);
+  const raw = toolText(n, "arcType") ?? attr(typeEl, "value") ?? annotText(typeEl) ?? text(typeEl) ?? attr(n, "type");
   if (raw === undefined || raw.trim() === "") return "normal";
   const kind = KIND_NAMES[raw.trim().toLowerCase()];
   if (!kind) {
@@ -518,7 +731,8 @@ function readToolDeclarations(netTool: XNode | undefined): Declarations | undefi
     if (complementOf) cs.complementOf = complementOf;
     return cs;
   });
-  const variables = kids(d, "variable").map((v): VariableDecl => ({ name: attr(v, "name") ?? "", colourSet: attr(v, "colourSet") ?? "" }));
+  // Called <variable> in older files.
+  const variables = [...kids(d, "var"), ...kids(d, "variable")].map((v): VariableDecl => ({ name: attr(v, "name") ?? "", colourSet: attr(v, "colourSet") ?? "" }));
   const constants = kids(d, "constant").map((c) => {
     const k: Declarations["constants"][number] = { name: attr(c, "name") ?? "", value: text(c) ?? "" };
     const group = attr(c, "group");
@@ -542,7 +756,7 @@ function readToolDeclarations(netTool: XNode | undefined): Declarations | undefi
 
 const GRID = 100;
 
-function layoutUnplaced(all: (Place | Transition)[], unplaced: Set<Place | Transition>, warn: (w: string) => void) {
+function layoutUnplaced(all: (Place | Transition)[], unplaced: Set<Place | Transition>, warn: Warn) {
   if (!unplaced.size) return;
   warn(
     unplaced.size === all.length
@@ -550,8 +764,8 @@ function layoutUnplaced(all: (Place | Transition)[], unplaced: Set<Place | Trans
       : `${unplaced.size} node(s) had no position and were arranged in a grid below the others.`,
   );
   const placed = all.filter((n) => !unplaced.has(n));
-  const top = placed.length ? Math.max(...placed.map((n) => n.y)) + GRID : GRID / 2;
-  const left = placed.length ? Math.min(...placed.map((n) => n.x)) : GRID / 2;
+  const top = placed.length ? placed.reduce((y, n) => Math.max(y, n.y), -Infinity) + GRID : GRID / 2;
+  const left = placed.length ? placed.reduce((x, n) => Math.min(x, n.x), Infinity) : GRID / 2;
   const cols = Math.max(1, Math.ceil(Math.sqrt(unplaced.size)));
   let i = 0;
   for (const n of all) {
@@ -562,252 +776,8 @@ function layoutUnplaced(all: (Place | Transition)[], unplaced: Set<Place | Trans
   }
 }
 
-// ---------------------------------------------------------------------------------------------
-// High-level (symmetric / coloured) nets
-
-class HighLevel {
-  /** Description of the first thing that could not be read, or "" if everything worked. */
-  failed = "";
-  private pendingAliases: [string, string][] = [];
-  private sortNames = new Map<string, string>(); // namedsort id -> name
-  private constNames = new Map<string, string>(); // feconstant / namedoperator id -> name
-  private varNames = new Map<string, string>(); // variabledecl id -> name
-  private colourSets: ColourSetDecl[] = [];
-  private variables: VariableDecl[] = [];
-  private toolDecls: Declarations | undefined;
-  private needDot = false;
-
-  constructor(
-    netEl: XNode,
-    netTool: XNode | undefined,
-    private ours: boolean,
-    private warn: (w: string) => void,
-  ) {
-    this.toolDecls = readToolDeclarations(netTool);
-    this.readStandardDeclarations(netEl);
-  }
-
-  private fail(what: string) {
-    if (!this.failed) this.failed = what;
-  }
-
-  private readStandardDeclarations(netEl: XNode) {
-    const blocks: XNode[] = [];
-    const visit = (n: XNode) => {
-      for (const c of kids(n)) {
-        if (local(c) === "declaration") blocks.push(c);
-        else if (local(c) === "page") visit(c);
-      }
-    };
-    visit(netEl);
-    const sorts: XNode[] = [];
-    const vars: XNode[] = [];
-    for (const b of blocks)
-      for (const d of kids(path(b, "structure", "declarations") ?? b)) {
-        const name = local(d);
-        if (name === "namedsort") sorts.push(d);
-        else if (name === "variabledecl") vars.push(d);
-        else if (name === "namedoperator") {
-          const id = attr(d, "id");
-          if (id) this.constNames.set(id, attr(d, "name") ?? id);
-        } else if (!this.toolDecls && name !== "partition")
-          this.warn(`The declaration <${name}> is not supported and was ignored.`);
-      }
-    for (const s of sorts) {
-      const id = attr(s, "id");
-      if (id) this.sortNames.set(id, attr(s, "name") ?? id);
-    }
-    for (const v of vars) {
-      const id = attr(v, "id");
-      if (id) this.varNames.set(id, attr(v, "name") ?? id);
-    }
-    for (const s of sorts) {
-      const name = attr(s, "name") ?? attr(s, "id") ?? "";
-      const body = kids(s)[0];
-      if (!body) continue;
-      const kind = local(body);
-      if (kind === "dot") this.colourSets.push({ name, type: "dot" });
-      else if (kind === "bool") this.colourSets.push({ name, type: "bool" });
-      else if (kind === "cyclicenumeration" || kind === "finiteenumeration") {
-        const values = kids(body, "feconstant").map((f) => {
-          const n = attr(f, "name") ?? attr(f, "id") ?? "";
-          const fid = attr(f, "id");
-          if (fid) this.constNames.set(fid, n);
-          return n;
-        });
-        this.colourSets.push({ name, type: "enum", values });
-      } else if (kind === "finiteintrange") {
-        this.colourSets.push({ name, type: "int", min: num(attr(body, "start")) ?? 0, max: num(attr(body, "end")) ?? 0 });
-      } else if (kind === "productsort") {
-        const components = kids(body).map((c) => this.sortRef(c) ?? "?");
-        this.colourSets.push({ name, type: "product", components });
-      } else if (kind === "usersort") {
-        // An alias: copy the referenced sort later (simple: treat as same declaration by name).
-        const target = this.sortRef(body);
-        if (target) this.pendingAliases.push([name, target]);
-      } else if (!this.toolDecls) this.fail(`the sort <${kind}> (in ${name})`);
-    }
-    for (const [alias, target] of this.pendingAliases) {
-      const t = this.colourSets.find((c) => c.name === target);
-      if (t) this.colourSets.push({ ...t, name: alias });
-    }
-    for (const v of vars) {
-      const name = attr(v, "name") ?? attr(v, "id") ?? "";
-      const cs = this.sortRef(kids(v)[0]);
-      if (cs === undefined) {
-        if (!this.toolDecls) this.fail(`the type of variable ${name}`);
-        continue;
-      }
-      this.variables.push({ name, colourSet: cs });
-    }
-  }
-
-  /** Name of the colour set a sort element denotes. */
-  private sortRef(n: XNode | undefined): string | undefined {
-    if (!n) return undefined;
-    const k = local(n);
-    if (k === "usersort") {
-      const id = attr(n, "declaration") ?? "";
-      return this.sortNames.get(id) ?? id;
-    }
-    if (k === "dot") {
-      this.needDot = true;
-      return "Dot";
-    }
-    return undefined;
-  }
-
-  declarations(places: Place[]): Declarations {
-    if (this.toolDecls) return this.toolDecls;
-    const colourSets = [...this.colourSets];
-    if ((this.needDot || places.some((p) => p.colourSet === undefined)) && !colourSets.some((c) => c.name === "Dot"))
-      colourSets.unshift({ name: "Dot", type: "dot" });
-    return { colourSets, variables: this.variables, constants: [] };
-  }
-
-  placeType(n: XNode, placeName: string): string | undefined {
-    const t = kid(n, "type");
-    if (!t) return undefined;
-    const tx = text(kid(t, "text"));
-    if (tx !== undefined && (this.ours || tx.trim())) return this.ours ? tx : tx.trim();
-    if (this.ours) return undefined; // our exporter writes a bare <dot/> type for "no colour set"
-    const s = kids(kid(t, "structure") ?? t)[0];
-    const cs = this.sortRef(s);
-    if (cs === undefined) this.fail(`the type of place ${placeName}`);
-    return cs;
-  }
-
-  /** Text of a high-level annotation: its <text>, else its structure printed as an expression. */
-  annotation(n: XNode, tag: string, what: string): string | undefined {
-    const a = kid(n, tag);
-    if (!a) return undefined;
-    const tx = text(kid(a, "text"));
-    if (tx !== undefined && (this.ours || tx.trim())) return this.ours ? tx : tx.trim();
-    const s = kids(kid(a, "structure") ?? a).filter((c) => local(c) !== "graphics" && local(c) !== "toolspecific")[0];
-    if (!s) return tx === undefined ? undefined : "";
-    try {
-      return this.term(s);
-    } catch (e) {
-      if (!(e instanceof Unsupported)) throw e;
-      this.fail(`${e.message} in ${what}`);
-      return undefined;
-    }
-  }
-
-  /** Total number of tokens of a marking given as a structure (for the P/T fallback). */
-  countTokens(n: XNode): number {
-    const structure = path(n, "hlinitialMarking", "structure");
-    const s = structure && kids(structure)[0];
-    if (!s) {
-      const tx = text(path(n, "hlinitialMarking", "text"))?.trim();
-      if (!tx) return 0;
-      return tx.split("++").reduce((acc, part) => {
-        const m = /^\s*(\d+)\s*(`|$)/.exec(part);
-        return acc + (m ? Number(m[1]) : 1);
-      }, 0);
-    }
-    const count = (t: XNode): number => {
-      const k = local(t);
-      const subs = kids(t, "subterm").map((x) => kids(x)[0]).filter(Boolean);
-      if (k === "add") return subs.reduce((acc, x) => acc + count(x), 0);
-      if (k === "numberof" && subs[0] && local(subs[0]) === "numberconstant") return num(attr(subs[0], "value")) ?? 1;
-      return 1;
-    };
-    return count(s);
-  }
-
-  private term(t: XNode): string {
-    const k = local(t);
-    const subs = kids(t, "subterm").map((x) => {
-      const inner = kids(x)[0];
-      if (!inner) throw new Unsupported("an empty subterm");
-      return inner;
-    });
-    const sub = (i: number) => {
-      if (!subs[i]) throw new Unsupported(`an incomplete <${k}> term`);
-      return this.term(subs[i]);
-    };
-    const bin = (op: string) => `(${sub(0)} ${op} ${sub(1)})`;
-    const nary = (op: string) => (subs.length === 1 ? sub(0) : `(${subs.map((_, i) => sub(i)).join(` ${op} `)})`);
-    switch (k) {
-      case "numberof":
-        return `${sub(0)}\`${sub(1)}`;
-      case "add":
-        return subs.map((_, i) => sub(i)).join(" ++ ");
-      case "all": {
-        const cs = this.sortRef(kids(t)[0]);
-        if (!cs) throw new Unsupported("an <all> term over an unknown sort");
-        return `all(${cs})`;
-      }
-      case "dotconstant":
-        return "dot";
-      case "numberconstant":
-      case "finiteintrangeconstant":
-        return attr(t, "value") ?? "0";
-      case "booleanconstant":
-        return attr(t, "value") === "true" ? "true" : "false";
-      case "variable": {
-        const id = attr(t, "refvariable") ?? "";
-        return this.varNames.get(id) ?? id;
-      }
-      case "useroperator": {
-        const id = attr(t, "declaration") ?? "";
-        const name = this.constNames.get(id);
-        if (!name) throw new Unsupported(`the operator "${id}"`);
-        return name;
-      }
-      case "tuple":
-        return `(${subs.map((_, i) => sub(i)).join(", ")})`;
-      case "successor":
-        return `succ(${sub(0)})`;
-      case "predecessor":
-        return `pred(${sub(0)})`;
-      case "equality":
-        return bin("=");
-      case "inequality":
-        return bin("<>");
-      case "lessthan":
-        return bin("<");
-      case "lessthanorequal":
-        return bin("<=");
-      case "greaterthan":
-        return bin(">");
-      case "greaterthanorequal":
-        return bin(">=");
-      case "and":
-        return nary("and");
-      case "or":
-        return nary("or");
-      case "not":
-        return `not ${sub(0)}`;
-      case "addition":
-        return bin("+");
-      case "subtraction":
-        return bin("-");
-      case "mult":
-        return bin("*");
-      default:
-        throw new Unsupported(`the term <${k}>`);
-    }
-  }
+/** The number of tokens of a place, for a net without its colours. */
+function countTokens(n: XNode, terms: PnmlTerms): number {
+  const structure = structureOf(kid(n, "hlinitialMarking"));
+  return structure ? terms.size(bare(structure)) : Number(naturalFrom(annotText(kid(n, "initialMarking")) ?? "") ?? 0);
 }

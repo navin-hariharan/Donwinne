@@ -181,8 +181,8 @@ describe("probabilities", () => {
     expect(r.rareEvent).toBeCloseTo(0.022, 12);
     expect(r.minCutUpperBound).toBeCloseTo(1 - 0.99 ** 2 * 0.999 ** 2, 12);
     expect(rareEventApproximation(bridge())).toBeCloseTo(0.022, 12);
-    expect(minCutUpperBound(bridge())).toBeCloseTo(r.minCutUpperBound, 12);
-    expect(r.probability).toBeLessThanOrEqual(r.minCutUpperBound);
+    expect(minCutUpperBound(bridge())).toBeCloseTo(r.minCutUpperBound!, 12);
+    expect(r.probability).toBeLessThanOrEqual(r.minCutUpperBound!);
     expect(r.minCutUpperBound).toBeLessThanOrEqual(r.rareEvent);
   });
 

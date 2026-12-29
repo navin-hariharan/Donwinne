@@ -253,9 +253,15 @@ export function structuralProperties(pt: PTNet, g: Graph = netGraph(pt)): Struct
     return null;
   };
   const dc = N ? circuitOf(() => true) : null;
+  // Without a circuit the tokens run out, unless a transition without input places makes new ones.
+  const sources = T.filter((_, t) => tIn[t].length === 0);
   const directedCircuits: Check = dc
     ? { holds: true, witnesses: dc, reason: `${names(dc)} lie on a directed circuit (a path back to its start).` }
-    : { holds: false, witnesses: [], reason: "The net is acyclic: no directed path returns to its start, so every transition can fire only finitely often." };
+    : {
+        holds: false,
+        witnesses: [],
+        reason: `The net is acyclic: no directed path returns to its start${m && !sources.length ? ", so every transition can fire only finitely often" : ""}.`,
+      };
   const pureNode = (i: number) => (i < n ? pIn[i].length === 1 && pOut[i].length === 1 : tIn[i - n].length === 1 && tOut[i - n].length === 1);
   const pdc = N ? circuitOf(pureNode) : null;
   const pureDirectedCircuits: Check = pdc
@@ -263,9 +269,11 @@ export function structuralProperties(pt: PTNet, g: Graph = netGraph(pt)): Struct
     : { holds: false, witnesses: [], reason: "No directed circuit consists only of places and transitions with exactly one input and one output." };
 
   // FT0, TF0, FP0, PF0, isolated
-  const has =(xs: NodeRef[], what: string, none: string): Check =>
+  const has = (xs: NodeRef[], what: string, none: string): Check =>
     xs.length ? { holds: true, witnesses: xs, reason: `${names(xs)} ${xs.length === 1 ? "has" : "have"} ${what}.` } : { holds: false, witnesses: [], reason: none };
-  const inputTransitions = has(T.filter((_, t) => tIn[t].length === 0), "no input places and can always fire", "Every transition has an input place.");
+  // Inhibitor and equal arcs, capacities and marking-dependent weights can still stop such a transition.
+  const free = pt.arcs.every((a) => a.kind !== "inhibitor" && a.kind !== "equal" && a.weight !== null) && pt.capacity.every((c) => c === undefined);
+  const inputTransitions = has(sources, free ? "no input places and can always fire" : "no input places", "Every transition has an input place.");
   const outputTransitions = has(T.filter((_, t) => tOut[t].length === 0), "no output places", "Every transition has an output place.");
   const inputPlaces = has(P.filter((_, p) => pIn[p].length === 0), "no input transitions", "Every place has an input transition.");
   const outputPlaces = has(P.filter((_, p) => pOut[p].length === 0), "no output transitions", "Every place has an output transition.");

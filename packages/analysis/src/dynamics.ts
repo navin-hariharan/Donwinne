@@ -344,32 +344,59 @@ export function analyseDynamics(pt: PTNet, behaviour: BehaviourResult, space: St
     // An unbounded net cannot keep a positively weighted token sum.
     conservative = strictlyConservative = "no";
   } else {
-    const diffs = new Map<string, number[]>();
-    for (let e = 0; e < E && diffs.size < 2000; e++) {
-      const a = space.markings[space.from[e]];
-      const b = space.markings[space.to[e]];
-      const d: number[] = [];
-      let nz = false;
-      for (let p = 0; p < n; p++) {
-        d.push(b[p] - a[p]);
-        if (b[p] !== a[p]) nz = true;
-      }
-      if (nz) diffs.set(d.join(","), d);
+    // A transition always makes the same change, except with reset arcs or marking-dependent
+    // weights and in modulo nets: then every edge counts, else one edge of each transition does.
+    const fixed = !pt.modulus && pt.arcs.every((a) => a.kind !== "reset" && a.weight !== null);
+    const edges: number[] = [];
+    const seenT = new Uint8Array(m);
+    for (let e = 0; e < E; e++) {
+      if (fixed && seenT[space.trans[e]]) continue;
+      seenT[space.trans[e]] = 1;
+      edges.push(e);
     }
-    const ds = [...diffs.values()];
-    strictlyConservative = ds.some((d) => d.reduce((s, v) => s + v, 0) !== 0) ? "no" : exact ? "yes" : "unknown";
-    if (!n) conservative = "n/a";
-    else {
-      const rows: LPRow[] = ds.map((d) => ({ terms: d.flatMap((v, p) => (v ? [[p, v] as [number, number]] : [])), sense: "=", rhs: 0 }));
-      for (let p = 0; p < n; p++) rows.push({ terms: [[p, 1]], sense: ">=", rhs: 1 });
+    const changeOf = (e: number) => Array.from(space.markings[space.to[e]], (v, p) => v - space.markings[space.from[e]][p]);
+    /** The first `max` edges along which the weighted token sum changes; null: the sums are too large to tell. */
+    const changing = (w: readonly number[], max: number): number[] | null => {
+      const found: number[] = [];
+      for (let i = 0; i < edges.length && found.length < max; i++) {
+        if ((i & 65535) === 0) checkAbort(signal);
+        const a = space.markings[space.from[edges[i]]];
+        const b = space.markings[space.to[edges[i]]];
+        let sum = 0;
+        let size = 0;
+        for (let p = 0; p < n; p++) {
+          const change = w[p] * (b[p] - a[p]);
+          sum += change;
+          size += Math.abs(change);
+        }
+        if (!Number.isSafeInteger(size)) return null;
+        if (sum !== 0) found.push(edges[i]);
+      }
+      return found;
+    };
+    let weights: number[] | null = new Array<number>(n).fill(1);
+    let broken = changing(weights, 200);
+    strictlyConservative = broken?.length ? "no" : broken && exact ? "yes" : "unknown";
+    conservative = n ? "unknown" : "n/a";
+    // Start with weight 1 everywhere. The edges that change the sum become conditions on new
+    // weights, until the sum stays the same on every edge or no weights are left.
+    const rows: LPRow[] = pt.places.map((_, p) => ({ terms: [[p, 1]], sense: ">=", rhs: 1 }));
+    for (let round = 0; n && broken && round < 50; round++) {
+      if (!broken.length) {
+        if (exact) {
+          conservative = "yes";
+          conservationWeights = Object.fromEntries(pt.places.map((p, i) => [p.id, weights![i]]));
+        }
+        break;
+      }
+      const changes = new Map(broken.map((e) => [changeOf(e).join(","), changeOf(e)]));
+      for (const d of changes.values()) rows.push({ terms: d.flatMap((v, p) => (v ? [[p, v] as [number, number]] : [])), sense: "=", rhs: 0 });
       const r = solveLP({ vars: n, rows, objective: new Array(n).fill(-1), signal });
       if (r.status === "infeasible") conservative = "no";
-      else if (r.status === "limit" || !r.num) conservative = "unknown";
-      else {
-        conservative = exact ? "yes" : "unknown";
-        const w = integerVector(r.num);
-        if (w && exact) conservationWeights = Object.fromEntries(pt.places.map((p, i) => [p.id, w[i]]));
-      }
+      if (r.status !== "optimal" || !r.num) break;
+      weights = integerVector(r.num);
+      if (!weights) break;
+      broken = changing(weights, 200);
     }
   }
 

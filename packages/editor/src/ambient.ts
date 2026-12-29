@@ -3,17 +3,15 @@
 // building blocks into the current net.
 
 import { create } from "zustand";
-import { Marking, Net, Value, isAmbient, newId, showValue, valueKey } from "@pns/core";
+import { Marking, Net, Value, extent, isAmbient, newId, showValue, valueKey } from "@pns/core";
 import {
   AmbientNet,
   ConstructionResult,
-  EquivalenceResult,
   Step,
   StructuredTransition,
   ambientErrors,
   arcColour,
   asAmbient,
-  checkEquivalence,
   constructTapn,
   enabledSteps,
   enabledStructuredTransitions,
@@ -23,7 +21,7 @@ import {
   showStep,
   runStepSequence,
 } from "@pns/apn";
-import { SimStep, edit, loadNet, startSimulation, toast, useStore } from "./store";
+import { SimStep, addStep, edit, loadNet, startSimulation, toast, useStore } from "./store";
 
 /** Step semantics apply: the net is an APN or a T-APN. */
 export function isAmbientNet(net: Net): boolean {
@@ -39,8 +37,8 @@ interface AmbientState {
   maximalOnly: boolean;
   /** Colour picker for a transition tapped on the canvas, in canvas coordinates. */
   picker: { transitionId: string; x: number; y: number } | null;
-  /** The last T-APN construction: its APN, kept for the equivalence check. */
-  construction: { apn: Net; result: ConstructionResult; tapnName: string } | null;
+  /** The last T-APN construction: its APN, kept for the equivalence check and to go back to, with its file name and whether it had unsaved changes. */
+  construction: { apn: Net; fileName: string | null; dirty: boolean; result: ConstructionResult; tapnName: string } | null;
 }
 
 export const useAmbient = create<AmbientState>(() => ({ pending: [], collecting: false, maximalOnly: false, picker: null, construction: null }));
@@ -239,9 +237,7 @@ export function fireAmbientStep(step: Step): boolean {
   try {
     const U = normaliseStep(c.net, step);
     const marking = fireStep(c.net, c.M, U);
-    const s = useStore.getState();
-    const entry: SimStep = { marking, label: showStep(c.net, U), transitionId: U[0].transition, transitionIds: U.map((x) => x.transition), step: U };
-    useStore.setState({ sim: [...s.sim.slice(0, s.simIndex + 1), entry], simIndex: s.simIndex + 1, bindingPicker: null });
+    addStep({ marking, label: showStep(c.net, U), transitionId: U[0].transition, transitionIds: U.map((x) => x.transition), step: U });
     setA({ pending: [], picker: null });
     return true;
   } catch (e) {
@@ -359,11 +355,11 @@ export function cmdConstructTapn() {
   }
   if (s.dirty && !window.confirm("The T-APN opens as a new model. Discard unsaved changes to this APN?")) return;
   try {
-    const apn = s.net;
+    const { net: apn, fileName, dirty } = s;
     const result = constructTapn(apn);
     loadNet(result.net, null);
     useStore.setState({ dirty: true, dialog: "tapn" });
-    setA({ construction: { apn, result, tapnName: result.net.name } });
+    setA({ construction: { apn, fileName, dirty, result, tapnName: result.net.name } });
   } catch (e) {
     toast(`Could not construct the T-APN: ${(e as Error).message}`, "error");
   }
@@ -380,30 +376,27 @@ export function equivalencePair(net: Net): { apn: Net; tapn?: Net } | string {
   return "Equivalence compares an APN with its T-APN; switch the net class to APN first";
 }
 
-/** Run the equivalence check (synchronous; limits keep it short). */
-export function runEquivalence(net: Net, maxStates: number): EquivalenceResult {
-  const pair = equivalencePair(net);
-  if (typeof pair === "string") throw new Error(pair);
-  return checkEquivalence(pair.apn, { tapn: pair.tapn, maxStates, maxStepsPerState: 2000 });
-}
-
-/** Reopen the APN the current T-APN was built from. */
+/**
+ * Reopen the APN the current T-APN was built from. Like a recent file it opens without a path, since
+ * its file may have changed in the meantime.
+ */
 export function reopenApn() {
   const c = getA().construction;
   if (!c) return;
   if (useStore.getState().dirty && !window.confirm("Reopen the APN? Unsaved changes to this T-APN are lost.")) return;
-  loadNet(c.apn, null);
+  loadNet(c.apn, c.fileName);
+  if (c.dirty) useStore.setState({ dirty: true });
 }
 
 // ---------- building blocks ----------
 
 /** Bounding box of a net's nodes. */
 export function netBounds(net: Net): { x: number; y: number; w: number; h: number } {
-  const pts = [...net.places, ...net.transitions].map((n) => ({ x: n.x, y: n.y }));
-  if (!pts.length) return { x: 0, y: 0, w: 0, h: 0 };
-  const xs = pts.map((p) => p.x);
-  const ys = pts.map((p) => p.y);
-  return { x: Math.min(...xs), y: Math.min(...ys), w: Math.max(...xs) - Math.min(...xs), h: Math.max(...ys) - Math.min(...ys) };
+  const nodes = [...net.places, ...net.transitions];
+  if (!nodes.length) return { x: 0, y: 0, w: 0, h: 0 };
+  const [x0, x1] = extent(nodes.map((n) => n.x));
+  const [y0, y1] = extent(nodes.map((n) => n.y));
+  return { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
 }
 
 /**
@@ -437,7 +430,7 @@ export function insertBlock(block: Net): { ids: string[] } | { error: string } {
   const places = block.places.map((p) => ({ ...p, id: ids.get(p.id)!, x: p.x + dx, y: p.y + dy, parent: page }));
   const transitions = block.transitions.map((t) => ({ ...t, id: ids.get(t.id)!, x: t.x + dx, y: t.y + dy, parent: page }));
   const arcs = block.arcs.map((a) => ({ ...a, id: newId("a"), source: ids.get(a.source)!, target: ids.get(a.target)!, points: a.points?.map((q) => ({ x: q.x + dx, y: q.y + dy })) }));
-  edit((n) => ({
+  const added = edit((n) => ({
     ...n,
     netClass: "apn",
     places: [...n.places, ...places],
@@ -449,6 +442,7 @@ export function insertBlock(block: Net): { ids: string[] } | { error: string } {
       variables: [...n.declarations.variables, ...block.declarations.variables.filter((v) => !n.declarations.variables.some((o) => o.name === v.name))],
     },
   }));
+  if (!added) return { error: "Nothing was added: this net cannot be changed now" };
   const all = [...places, ...transitions].map((n) => n.id);
   useStore.setState({ selection: all });
   return { ids: all };

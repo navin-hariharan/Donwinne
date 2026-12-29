@@ -11,7 +11,7 @@
 //   unary      :=  "-" unary | primary ("^" unary)?
 //   primary    :=  number | ident | ident "(" args ")" | "(" expr ("," expr)* ")"
 
-import { Multiset } from "./multiset";
+import { Multiset, NOTHING, colourKey } from "./multiset";
 
 export type Value = number | boolean | string | Value[] | Multiset;
 
@@ -23,6 +23,8 @@ export type Expr =
   | { k: "tuple"; items: Expr[] }
   | { k: "un"; op: string; e: Expr }
   | { k: "bin"; op: string; l: Expr; r: Expr };
+
+export type Call = Extract<Expr, { k: "call" }>;
 
 export class ExprError extends Error {
   constructor(message: string, public pos?: number) {
@@ -69,7 +71,7 @@ function tokenize(src: string): Tok[] {
   return out;
 }
 
-const KEYWORD_OPS: Record<string, string> = { or: "or", and: "and", not: "not" };
+const KEYWORD_OPS: ReadonlySet<string> = new Set(["or", "and", "not"]);
 
 /** Brackets, calls and prefix operators nested deeper than this are refused (the parser recurses). */
 const MAX_NESTING = 200;
@@ -108,7 +110,7 @@ export function parse(src: string): Expr {
   const isOp = (...vs: string[]) => {
     const t = toks[i];
     if (t.t === "op" && vs.includes(t.v)) return t.v;
-    if (t.t === "id" && KEYWORD_OPS[t.v] && vs.includes(t.v)) return t.v;
+    if (t.t === "id" && KEYWORD_OPS.has(t.v) && vs.includes(t.v)) return t.v;
     return null;
   };
   const expect = (v: string) => {
@@ -202,7 +204,7 @@ export function parse(src: string): Expr {
       return { k: "num", v: Number(t.v) };
     }
     if (t.t === "id") {
-      if (KEYWORD_OPS[t.v]) throw new ExprError(`Unexpected "${t.v}"`, t.pos);
+      if (KEYWORD_OPS.has(t.v)) throw new ExprError(`Unexpected "${t.v}"`, t.pos);
       i++;
       if (t.v === "true" || t.v === "false") return { k: "bool", v: t.v === "true" };
       if (isOp("(")) {
@@ -284,31 +286,39 @@ export interface UserFunction {
 export interface EvalEnv {
   /** Resolve an identifier, or return undefined if unknown. */
   lookup(name: string): Value | undefined;
-  /** Built-in functions that need declarations, e.g. all(ColourSet), succ(x). */
+  /** Built-in functions that need declarations, e.g. all(ColourSet), succ(x), elemOf(x, ColourSet). */
   call?(name: string, args: Value[]): Value | undefined;
+  /** The place of a value in its enumeration. Names compare in this order, and by the alphabet without it. */
+  position?(name: string): number | undefined;
   /**
    * User functions by name. A call binds the parameters to the argument values; any other name in
    * the body is resolved by this environment (constants, place markings, ...). User functions take
    * precedence over the built-in ones.
    */
   functions?: ReadonlyMap<string, UserFunction>;
+  /** Set while a function body is evaluated: the environment that resolves the body's free names. */
+  outer?: EvalEnv;
 }
 
 /** Deepest nesting of user function calls before a call is reported as (indirect) recursion. */
-const MAX_CALL_DEPTH = 64;
+export const MAX_CALL_DEPTH = 64;
 let callDepth = 0;
 
 function callUserFunction(f: UserFunction, args: Value[], env: EvalEnv): Value {
   if (args.length !== f.params.length)
     throw new ExprError(`Function ${f.name} takes ${f.params.length} argument${f.params.length === 1 ? "" : "s"} but got ${args.length}`);
   if (callDepth >= MAX_CALL_DEPTH) throw new ExprError(`Function ${f.name} calls itself (recursion is not allowed)`);
+  // A call from another function's body must not see that function's parameters.
+  const outer = env.outer ?? env;
   const local: EvalEnv = {
     lookup: (name) => {
       const i = f.params.indexOf(name);
-      return i >= 0 ? args[i] : env.lookup(name);
+      return i >= 0 ? args[i] : outer.lookup(name);
     },
-    call: env.call ? (name, a) => env.call!(name, a) : undefined,
-    functions: env.functions,
+    call: outer.call ? (name, a) => outer.call!(name, a) : undefined,
+    position: outer.position ? (name) => outer.position!(name) : undefined,
+    functions: outer.functions,
+    outer,
   };
   callDepth++;
   try {
@@ -332,8 +342,10 @@ export function evaluate(e: Expr, env: EvalEnv): Value {
     case "tuple":
       return e.items.map((x) => evaluate(x, env));
     case "call": {
-      const args = e.args.map((a) => evaluate(a, env));
       const uf = env.functions?.get(e.name);
+      // The value of `when` is worked out only if it is wanted: it may divide by a zero the condition rules out.
+      if (e.name === "when" && e.args.length === 2 && !uf) return bool(evaluate(e.args[0], env)) ? evaluate(e.args[1], env) : NOTHING;
+      const args = e.args.map((a) => evaluate(a, env));
       if (uf) return callUserFunction(uf, args, env);
       const builtin = callBuiltin(e.name, args);
       if (builtin !== undefined) return builtin;
@@ -356,7 +368,8 @@ export function evaluate(e: Expr, env: EvalEnv): Value {
           return toMultiset(l).plus(toMultiset(r));
         case "`": {
           const n = num(l);
-          if (!Number.isInteger(n) || n < 0) throw new ExprError("A multiset coefficient must be a whole number");
+          // Continuous places hold real amounts; whoever puts tokens on a discrete place checks for whole numbers.
+          if (!Number.isFinite(n) || n < 0) throw new ExprError("A multiset coefficient must be a number of zero or more");
           return r instanceof Multiset ? r.scale(n) : Multiset.of(r, n);
         }
         case "+":
@@ -365,27 +378,24 @@ export function evaluate(e: Expr, env: EvalEnv): Value {
           return num(l) - num(r);
         case "*":
           return num(l) * num(r);
-        case "/": {
-          const d = num(r);
-          if (d === 0) throw new ExprError("Division by zero");
-          return num(l) / d;
-        }
+        case "/":
+          return num(l) / divisor(r);
         case "^":
           return Math.pow(num(l), num(r));
         case "%":
-          return num(l) % num(r);
+          return num(l) % divisor(r);
         case "=":
           return valueKey(l) === valueKey(r);
         case "<>":
           return valueKey(l) !== valueKey(r);
         case "<":
-          return compare(l, r) < 0;
+          return compare(l, r, env) < 0;
         case "<=":
-          return compare(l, r) <= 0;
+          return compare(l, r, env) <= 0;
         case ">":
-          return compare(l, r) > 0;
+          return compare(l, r, env) > 0;
         case ">=":
-          return compare(l, r) >= 0;
+          return compare(l, r, env) >= 0;
       }
       throw new ExprError(`Unknown operator ${e.op}`);
     }
@@ -395,7 +405,7 @@ export function evaluate(e: Expr, env: EvalEnv): Value {
 /** Names of the math functions every expression understands (Snoopy's math functions and a few more). */
 export const BUILTIN_FUNCTIONS = [
   "min", "max", "abs", "pow", "sqrt", "exp", "log", "ln", "log10", "log2", "floor", "ceil", "round", "div", "sqr",
-  "sin", "cos", "tan", "asin", "acos", "atan", "sinh", "cosh", "tanh", "sign", "empty",
+  "sin", "cos", "tan", "asin", "acos", "atan", "sinh", "cosh", "tanh", "sign", "empty", "when", "component",
 ] as const;
 
 function callBuiltin(name: string, args: Value[]): Value | undefined {
@@ -449,23 +459,45 @@ function callBuiltin(name: string, args: Value[]): Value | undefined {
     case "round":
       return Math.round(num(args[0]));
     case "div":
-      return Math.trunc(num(args[0]) / num(args[1]));
+      return Math.trunc(num(args[0]) / divisor(args[1]));
     case "empty":
       return new Multiset();
+    case "when":
+      throw new ExprError("when takes a condition and a value");
+    case "component": {
+      const [v, i] = args;
+      if (!Array.isArray(v)) throw new ExprError(`${v === undefined ? "component" : showValue(v)} is not a value of a product colour set`);
+      const n = num(i);
+      if (!Number.isInteger(n) || n < 1 || n > v.length) throw new ExprError(`${showValue(v)} has no component ${n}`);
+      return v[n - 1];
+    }
   }
   return undefined;
 }
 
-function compare(l: Value, r: Value): number {
+function compare(l: Value, r: Value, env: EvalEnv): number {
+  if (l === NOTHING || r === NOTHING) return compare(l === NOTHING ? 0 : l, r === NOTHING ? 0 : r, env);
   if (typeof l === "number" && typeof r === "number") return l - r;
-  if (typeof l === "string" && typeof r === "string") return l < r ? -1 : l > r ? 1 : 0;
+  if (typeof l === "string" && typeof r === "string") {
+    const [i, j] = [env.position?.(l), env.position?.(r)];
+    if (i !== undefined && j !== undefined) return i - j;
+    return l < r ? -1 : l > r ? 1 : 0;
+  }
   throw new ExprError("Only numbers or names can be compared with < or >");
 }
 
 export function num(v: Value): number {
   if (typeof v === "number") return v;
   if (typeof v === "boolean") return v ? 1 : 0;
+  if (v === NOTHING) return 0;
   throw new ExprError(`Expected a number but got ${showValue(v)}`);
+}
+
+/** A number to divide by: /, % and div all refuse zero. */
+function divisor(v: Value): number {
+  const d = num(v);
+  if (d === 0) throw new ExprError("Division by zero");
+  return d;
 }
 
 export function bool(v: Value): boolean {
@@ -478,9 +510,10 @@ export function toMultiset(v: Value): Multiset {
   return v instanceof Multiset ? v : Multiset.of(v, 1);
 }
 
+/** A text that is the same for equal values and different for different ones. */
 export function valueKey(v: Value): string {
-  if (v instanceof Multiset) return `{${v.toString()}}`;
-  return JSON.stringify(v);
+  if (v instanceof Multiset) return `{${v.key()}}`;
+  return colourKey(v);
 }
 
 export function showValue(v: Value): string {
@@ -489,11 +522,11 @@ export function showValue(v: Value): string {
   return String(v);
 }
 
-/** Every function call in an expression with its number of arguments. */
-export function calls(e: Expr, out: { name: string; argc: number }[] = []): { name: string; argc: number }[] {
+/** Every function call in an expression. */
+export function calls(e: Expr, out: Call[] = []): Call[] {
   switch (e.k) {
     case "call":
-      out.push({ name: e.name, argc: e.args.length });
+      out.push(e);
       e.args.forEach((a) => calls(a, out));
       break;
     case "tuple":
@@ -510,49 +543,80 @@ export function calls(e: Expr, out: { name: string; argc: number }[] = []): { na
   return out;
 }
 
+/** The names an expression depends on: its own, and those in the bodies of the functions it calls. */
+export function namesUsed(e: Expr, functions: ReadonlyMap<string, Pick<UserFunction, "params" | "body">>): Set<string> {
+  const names = identifiers(e);
+  const seen = new Set<string>();
+  const open = calls(e);
+  while (open.length) {
+    const { name } = open.pop()!;
+    const f = functions.get(name);
+    if (!f || seen.has(name)) continue;
+    seen.add(name);
+    for (const n of identifiers(f.body)) if (!f.params.includes(n)) names.add(n);
+    calls(f.body, open);
+  }
+  return names;
+}
+
+/** Expressions longer than this are not written out: nested calls can grow without end. */
+const MAX_INLINED_NODES = 100_000;
+
 /**
  * Replace calls of user functions by their bodies with the parameters substituted (macro expansion),
- * for formats that have no functions. Throws ExprError on wrong arity or recursion.
+ * for formats that have no functions. Throws ExprError on a wrong number of arguments, on recursion
+ * and when the result would be too long.
  */
-export function inlineFunctions(e: Expr, functions: ReadonlyMap<string, UserFunction>, depth = 0): Expr {
+export function inlineFunctions(e: Expr, functions: ReadonlyMap<string, UserFunction>): Expr {
   if (!functions.size) return e;
-  const sub = (x: Expr, params: Map<string, Expr>): Expr => {
-    switch (x.k) {
-      case "id":
-        return params.get(x.name) ?? x;
-      case "call":
-        return { ...x, args: x.args.map((a) => sub(a, params)) };
-      case "tuple":
-        return { ...x, items: x.items.map((a) => sub(a, params)) };
-      case "un":
-        return { ...x, e: sub(x.e, params) };
-      case "bin":
-        return { ...x, l: sub(x.l, params), r: sub(x.r, params) };
-      default:
-        return x;
-    }
+  /** An argument, already written out, and its number of nodes. */
+  type Arg = { e: Expr; size: number };
+  let size = 0;
+  const grow = (n: number) => {
+    size += n;
+    if (size > MAX_INLINED_NODES) throw new ExprError("The expression becomes too long when its functions are written out");
   };
-  const walk = (x: Expr): Expr => {
+  // `scope` holds the arguments of the body being written out. They were expanded where the call
+  // stands, so a name in them never means a parameter of the called function.
+  const expand = (x: Expr, scope: ReadonlyMap<string, Arg>, depth: number): Expr => {
     switch (x.k) {
+      case "id": {
+        const arg = scope.get(x.name);
+        grow(arg?.size ?? 1);
+        return arg?.e ?? x;
+      }
       case "call": {
-        const args = x.args.map(walk);
+        const before = size;
+        const args = x.args.map((a): Arg => {
+          const start = size;
+          const out = expand(a, scope, depth);
+          return { e: out, size: size - start };
+        });
         const f = functions.get(x.name);
-        if (!f) return { ...x, args };
+        if (!f) {
+          grow(1);
+          return { ...x, args: args.map((a) => a.e) };
+        }
         if (args.length !== f.params.length)
           throw new ExprError(`Function ${f.name} takes ${f.params.length} argument${f.params.length === 1 ? "" : "s"} but got ${args.length}`);
         if (depth >= MAX_CALL_DEPTH) throw new ExprError(`Function ${f.name} calls itself (recursion is not allowed)`);
-        const body = inlineFunctions(f.body, functions, depth + 1);
-        return sub(body, new Map(f.params.map((p, i) => [p, args[i]])));
+        // Arguments count where the body uses them, once for each use.
+        size = before;
+        return expand(f.body, new Map(f.params.map((p, i) => [p, args[i]])), depth + 1);
       }
       case "tuple":
-        return { ...x, items: x.items.map(walk) };
+        grow(1);
+        return { ...x, items: x.items.map((a) => expand(a, scope, depth)) };
       case "un":
-        return { ...x, e: walk(x.e) };
+        grow(1);
+        return { ...x, e: expand(x.e, scope, depth) };
       case "bin":
-        return { ...x, l: walk(x.l), r: walk(x.r) };
+        grow(1);
+        return { ...x, l: expand(x.l, scope, depth), r: expand(x.r, scope, depth) };
       default:
+        grow(1);
         return x;
     }
   };
-  return walk(e);
+  return expand(e, new Map(), 0);
 }

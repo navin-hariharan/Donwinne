@@ -7,6 +7,7 @@ import {
   FunctionDecl,
   ObserverDecl,
   arcKindsFor,
+  hasInscription,
   FTNodeType,
   NET_CLASS_LABELS,
   NetClass,
@@ -41,6 +42,7 @@ import {
 } from "./store";
 import { ARC_KIND_INFO, Icon } from "./Toolbar";
 import { NODE_COLORS } from "./ContextMenu";
+import { NumInput, useDraft } from "./NumInput";
 import { classInEdition } from "./edition";
 import { playNote, NOTE_NAMES, INSTRUMENTS } from "./music";
 
@@ -408,21 +410,12 @@ export function PropertiesPanel() {
                   : "Maximum tokens; empty means no limit"
             }
           >
-            <input
-              type="number"
+            <NumInput
+              optional
+              integer
               min={1}
-              value={place.capacity ?? ""}
-              onChange={(e) =>
-                updatePlace(
-                  place.id,
-                  {
-                    capacity: e.target.value
-                      ? Math.max(1, Number(e.target.value))
-                      : undefined,
-                  },
-                  k("cap"),
-                )
-              }
+              value={place.capacity}
+              onChange={(capacity) => updatePlace(place.id, { capacity }, k("cap"))}
             />
           </Field>
           <label className="check">
@@ -591,6 +584,7 @@ export function PropertiesPanel() {
       net.places.find((p) => p.id === arc.target)?.name ??
       net.transitions.find((t) => t.id === arc.target)?.name;
     const fromPlace = net.places.some((p) => p.id === arc.source);
+    const forColours = arc.kind === "reset" || arc.kind === "modifier";
     return (
       <aside className="panel props" aria-label="Properties" tabIndex={0}>
         <h2>Arc</h2>
@@ -617,32 +611,39 @@ export function PropertiesPanel() {
                 ))}
             </select>
           </Field>
-          {arc.kind !== "reset" &&
-            arc.kind !== "modifier" &&
-            net.netClass !== "freestyle" && (
-              <Field
-                label={coloured ? "Inscription" : "Weight"}
-                hint={
-                  coloured
+          {hasInscription(arc.kind, net.netClass) && (
+            <Field
+              label={
+                forColours
+                  ? "Colours"
+                  : coloured
+                    ? "Inscription"
+                    : "Weight"
+              }
+              hint={
+                forColours
+                  ? "The colours this arc is about, for example x ++ y. Leave it empty for all of them."
+                  : coloured
                     ? "A multiset expression over variables, for example x ++ 2`y"
                     : tb === "continuous" || tb === "hybrid"
                       ? "A number, or an expression over place names such as P0 * 2"
                       : "A whole number, or an expression over place names such as P0 * 2"
+              }
+            >
+              <input
+                className="mono"
+                value={arc.inscription}
+                placeholder={forColours ? "all" : undefined}
+                onChange={(e) =>
+                  updateArc(
+                    arc.id,
+                    { inscription: e.target.value },
+                    `arc-${arc.id}-insc`,
+                  )
                 }
-              >
-                <input
-                  className="mono"
-                  value={arc.inscription}
-                  onChange={(e) =>
-                    updateArc(
-                      arc.id,
-                      { inscription: e.target.value },
-                      `arc-${arc.id}-insc`,
-                    )
-                  }
-                />
-              </Field>
-            )}
+              />
+            </Field>
+          )}
           {arc.points?.length ? (
             <button onClick={() => updateArc(arc.id, { points: undefined })}>
               Remove {arc.points.length} bend point
@@ -698,16 +699,11 @@ export function PropertiesPanel() {
             label="Modulus"
             hint="Token counts wrap around: firing adds and subtracts modulo this number"
           >
-            <input
-              type="number"
+            <NumInput
+              integer
               min={2}
               value={net.modulus ?? 2}
-              onChange={(e) =>
-                updateNet(
-                  { modulus: Math.max(2, Number(e.target.value) || 2) },
-                  "modulus",
-                )
-              }
+              onChange={(modulus) => updateNet({ modulus }, "modulus")}
             />
           </Field>
         )}
@@ -747,8 +743,9 @@ function csDefinition(c: ColourSetDecl): string {
     case "bool":
       return "false, true";
     case "enum":
-    case "string":
       return (c.values ?? []).join(", ");
+    case "string":
+      return writeStrings(c.values ?? []);
     case "int":
       return `${c.min ?? 0}..${c.max ?? 0}`;
     case "product":
@@ -762,6 +759,8 @@ function csDefinition(c: ColourSetDecl): string {
   }
 }
 
+const INT_RANGE = /^\s*(-?\d+)\s*\.\.\s*(-?\d+)\s*$/;
+
 function parseDefinition(
   type: ColourSetDecl["type"],
   text: string,
@@ -771,11 +770,12 @@ function parseDefinition(
     case "bool":
       return {};
     case "enum":
-    case "string":
       return { values: text.split(/[\s,]+/).filter(Boolean) };
+    case "string":
+      return { values: readStrings(text) };
     case "int": {
-      const m = text.match(/(-?\d+)\s*\.\.\s*(-?\d+)/);
-      return m ? { min: Number(m[1]), max: Number(m[2]) } : { min: 0, max: 0 };
+      const [, min, max] = INT_RANGE.exec(text) ?? [];
+      return { min: Number(min), max: Number(max) };
     }
     case "product":
       return { components: text.split(/[\s*,]+/).filter(Boolean) };
@@ -789,6 +789,30 @@ function parseDefinition(
         ? { components: [m[1]], predicate: m[2].trim() }
         : { components: [], predicate: "" };
     }
+  }
+}
+
+/** Values of a string colour set, separated by commas; in quotes where they have commas, quotes or outer blanks themselves. */
+export function writeStrings(values: readonly string[]): string {
+  return values
+    .map((v) => (/^\s|\s$|[",]/.test(v) ? JSON.stringify(v) : v))
+    .join(", ");
+}
+
+export function readStrings(text: string): string[] {
+  const out: string[] = [];
+  for (const [, quoted, plain] of text.matchAll(
+    /\s*(?:("(?:[^"\\]|\\.)*")\s*|([^,]*))(?:,|$)/g,
+  ))
+    out.push(quoted ? unquoted(quoted) : (plain ?? "").trim());
+  return out.filter(Boolean);
+}
+
+function unquoted(text: string): string {
+  try {
+    return JSON.parse(text) as string;
+  } catch {
+    return text.slice(1, -1);
   }
 }
 
@@ -875,10 +899,11 @@ function DraftInput({
   placeholder?: string;
   label: string;
 }) {
-  const [draft, setDraft] = React.useState<string | null>(null);
+  const { draft, setDraft, leave, key } = useDraft(value);
   const bad = draft !== null && !parse(draft);
   return (
     <input
+      key={key}
       className={`mono ${bad ? "invalid" : ""}`}
       aria-label={label}
       value={draft ?? value}
@@ -888,9 +913,20 @@ function DraftInput({
         setDraft(e.target.value);
         if (parse(e.target.value)) onCommit(e.target.value);
       }}
-      onBlur={() => setDraft(null)}
+      onBlur={leave}
     />
   );
+}
+
+/** The first of base0, base1, … from `n` on that nothing else is called. */
+export function freeName(
+  base: string,
+  n: number,
+  others: readonly { name: string }[],
+): string {
+  const names = new Set(others.map((x) => x.name));
+  while (names.has(`${base}${n}`)) n++;
+  return `${base}${n}`;
 }
 
 function AddButton({
@@ -1028,7 +1064,7 @@ function DeclarationsEditor({
                           label="Values"
                           value={csDefinition(c)}
                           placeholder={info.placeholder}
-                          parse={() => true}
+                          parse={(t) => c.type !== "int" || INT_RANGE.test(t)}
                           onCommit={(t) =>
                             setDecl(
                               {
@@ -1073,7 +1109,7 @@ function DeclarationsEditor({
                 colourSets: [
                   ...decl.colourSets,
                   {
-                    name: `Colour${decl.colourSets.length}`,
+                    name: freeName("Colour", decl.colourSets.length, decl.colourSets),
                     type: "enum",
                     values: ["red", "green"],
                   },
@@ -1142,7 +1178,7 @@ function DeclarationsEditor({
               const names = new Set(decl.variables.map((v) => v.name));
               const name =
                 ["x", "y", "z", "u", "v", "w"].find((n) => !names.has(n)) ??
-                `v${decl.variables.length}`;
+                freeName("v", decl.variables.length, decl.variables);
               setDecl({
                 variables: [
                   ...decl.variables,
@@ -1218,14 +1254,17 @@ function DeclarationsEditor({
         </table>
       )}
       <AddButton
-        onClick={() => {
-          const names = new Set(decl.constants.map((c) => c.name));
-          let k = decl.constants.length;
-          while (names.has(`N${k}`)) k++;
+        onClick={() =>
           setDecl({
-            constants: [...decl.constants, { name: `N${k}`, value: "1" }],
-          });
-        }}
+            constants: [
+              ...decl.constants,
+              {
+                name: freeName("N", decl.constants.length, decl.constants),
+                value: "1",
+              },
+            ],
+          })
+        }
       >
         Add constant
       </AddButton>
@@ -1264,17 +1303,18 @@ function DeclarationsEditor({
             </div>
           ))}
           <AddButton
-            onClick={() => {
-              const names = new Set(functions.map((f) => f.name));
-              let k = functions.length;
-              while (names.has(`f${k}`)) k++;
+            onClick={() =>
               setDecl({
                 functions: [
                   ...functions,
-                  { name: `f${k}`, params: ["x"], body: "x" },
+                  {
+                    name: freeName("f", functions.length, functions),
+                    params: ["x"],
+                    body: "x",
+                  },
                 ],
-              });
-            }}
+              })
+            }
           >
             Add function
           </AddButton>
@@ -1372,7 +1412,7 @@ function DeclarationsEditor({
                 observers: [
                   ...observers,
                   {
-                    name: `Obs${observers.length}`,
+                    name: freeName("Obs", observers.length, observers),
                     kind: "place",
                     expression: "",
                   },
@@ -1572,15 +1612,13 @@ function SoundFields({ id }: { id: string }) {
               <option key={n}>{n}</option>
             ))}
           </select>
-          <input
-            type="number"
+          <NumInput
             min={0.05}
             max={4}
-            step={0.05}
-            aria-label="Duration in seconds"
+            label="Duration in seconds"
             title="Duration (seconds)"
             value={sound.duration ?? 0.3}
-            onChange={(e) => set({ duration: Number(e.target.value) || 0.3 })}
+            onChange={(duration) => set({ duration })}
           />
           <span className="muted small">s</span>
         </div>
@@ -1651,18 +1689,11 @@ function FTNodeProps({ id, readOnly }: { id: string; readOnly: boolean }) {
             label="k (inputs that must fail)"
             hint={`This gate has ${inputs} input${inputs === 1 ? "" : "s"}`}
           >
-            <input
-              type="number"
+            <NumInput
+              integer
               min={1}
-              max={Math.max(1, inputs)}
               value={n.k ?? 2}
-              onChange={(e) =>
-                updateFTNode(
-                  id,
-                  { k: Math.max(1, Number(e.target.value) || 1) },
-                  k("k"),
-                )
-              }
+              onChange={(v) => updateFTNode(id, { k: v }, k("k"))}
             />
           </Field>
         )}
@@ -1764,14 +1795,12 @@ function MixedInput({
   placeholder,
   onChange,
   mono,
-  type,
   textarea,
 }: {
   value: Shared<string>;
   placeholder?: string;
   onChange: (v: string) => void;
   mono?: boolean;
-  type?: string;
   textarea?: boolean;
 }) {
   const props = {
@@ -1782,7 +1811,7 @@ function MixedInput({
   return textarea ? (
     <textarea rows={3} {...props} onChange={(e) => onChange(e.target.value)} />
   ) : (
-    <input type={type} {...props} onChange={(e) => onChange(e.target.value)} />
+    <input {...props} onChange={(e) => onChange(e.target.value)} />
   );
 }
 
@@ -1861,6 +1890,7 @@ function MultiEdit({ ids, readOnly }: { ids: string[]; readOnly: boolean }) {
     const pids = places.map((p) => p.id);
     const anyContinuous =
       tb === "continuous" || places.some((p) => p.continuous);
+    const capacity = shared(places, (p) => p.capacity);
     return (
       <fieldset disabled={readOnly}>
         <h3>Shared by these places</h3>
@@ -1885,16 +1915,13 @@ function MultiEdit({ ids, readOnly }: { ids: string[]; readOnly: boolean }) {
           />
         </Field>
         <Field label="Capacity" hint="Empty means no limit">
-          <MixedInput
-            type="number"
-            value={shared(places, (p) => String(p.capacity ?? ""))}
-            onChange={(v) =>
-              updatePlaces(
-                pids,
-                { capacity: v ? Math.max(1, Number(v)) : undefined },
-                k("cap"),
-              )
-            }
+          <NumInput
+            optional
+            integer
+            min={1}
+            value={capacity === MIXED ? undefined : capacity}
+            placeholder={capacity === MIXED ? "(mixed)" : undefined}
+            onChange={(v) => updatePlaces(pids, { capacity: v }, k("cap"))}
           />
         </Field>
         {tb === "hybrid" && (
@@ -2027,9 +2054,7 @@ function MultiEdit({ ids, readOnly }: { ids: string[]; readOnly: boolean }) {
         ? ARC_KINDS.filter((kd) => kd !== "modifier")
         : arcKindsFor(net.netClass)
     ).filter((kd) => kd === "normal" || fromPlaces);
-    const weighted = arcs.every(
-      (a) => a.kind !== "reset" && a.kind !== "modifier",
-    );
+    const weighted = arcs.every((a) => hasInscription(a.kind, net.netClass));
     return (
       <fieldset disabled={readOnly}>
         <h3>Shared by these arcs</h3>
@@ -2045,7 +2070,7 @@ function MultiEdit({ ids, readOnly }: { ids: string[]; readOnly: boolean }) {
             />
           </Field>
         )}
-        {weighted && net.netClass !== "freestyle" && (
+        {weighted && (
           <Field label={coloured ? "Inscription" : "Weight"}>
             <MixedInput
               mono

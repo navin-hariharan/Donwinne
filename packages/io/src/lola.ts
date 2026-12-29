@@ -6,43 +6,39 @@
 //     CONSUME p1 : 1;
 //     PRODUCE p2 : 1;
 //
-// LoLA has only ordinary arcs. Read arcs are written as a consume/produce pair of the same weight,
-// which has the same interleaving behaviour; inhibitor, reset and equal arcs cannot be written.
-// Modifier arcs (stochastic nets) do not change the behaviour and are left out.
+// LoLA has only arcs that take and give tokens. Read arcs are written as such a pair, which has the
+// same interleaving behaviour; inhibitor, reset and equal arcs cannot be written, and modifier arcs
+// (stochastic nets) do not change the behaviour and are left out. "SAFE 5: p" is no capacity: it only
+// tells LoLA how much memory a place needs. So a capacity becomes a place that holds the free room.
 
 import { Net } from "@pns/core";
-import { arcsOf, assignNames, evalCount, ordinaryArcs, requireArcKinds, requireClass } from "./text-common";
+import { plainNet, returned, withFreePlaces, withoutTime } from "./plain-net";
+import { Warn, requireArcKinds, requireClass } from "./text-common";
 
-export function exportLola(net: Net): string {
-  requireClass(net, "LoLA", ["pt", "xpt", "timed", "stochastic", "music"]);
-  // Classic LoLA has only ordinary arcs (read arcs are rewritten below); inhibitor, reset and equal
-  // arcs change the behaviour and cannot be written.
+/** Words of LoLA's net and formula languages, in version 1 (which also has high-level nets) and 2. */
+const WORDS: ReadonlySet<string> = new Set([
+  "PLACE", "MARKING", "TRANSITION", "CONSUME", "PRODUCE", "SAFE", "STRONG", "WEAK", "FAIR", "TRUE", "FALSE", "AND", "OR", "NOT",
+  "XOR", "ALLPATH", "EXPATH", "ALWAYS", "EVENTUALLY", "UNTIL", "RELEASE", "NEXTSTATE", "NEXTSTEP", "FIREABLE", "DEADLOCK", "INITIAL",
+  "REACHABLE", "INVARIANT", "IMPOSSIBLE", "MAX", "MIN", "A", "E", "F", "G", "U", "X", "R", "AG", "AF", "AX", "EF", "EG", "EX", "GF", "FG",
+  "GUARD", "VAR", "FUNCTION", "BEGIN", "END", "WHILE", "DO", "REPEAT", "SWITCH", "MOD", "EXISTS", "ALL", "FORMULA", "ANALYSE",
+]);
+
+export function exportLola(net: Net, warn: Warn = () => {}): string {
+  requireClass(net, "LoLA");
   requireArcKinds(net, "LoLA", ["normal", "read", "modifier"]);
-  const names = assignNames(net);
-  const lines: string[] = [];
-  lines.push(`{ ${net.name.replace(/[{}]/g, "")} }`);
-  // Places, grouped by capacity (SAFE n:).
-  const byCap = new Map<number | undefined, string[]>();
-  for (const p of names.places) {
-    const cap = p.capacity;
-    byCap.set(cap, [...(byCap.get(cap) ?? []), names.place.get(p.id)!]);
+  withoutTime(net, "LoLA", warn);
+  const { places, transitions } = withFreePlaces(plainNet(net, { reserved: WORDS }));
+  const lines: string[] = [`{ ${net.name.replace(/[{}]/g, "")} }`];
+  const groups = new Map<number, string[]>([[Infinity, []]]);
+  for (const p of places) {
+    const group = groups.get(p.capacity);
+    if (group) group.push(p.name);
+    else groups.set(p.capacity, [p.name]);
   }
-  if (!names.places.length) lines.push("PLACE ;");
-  else {
-    const groups = [...byCap].map(([cap, ps]) => (cap === undefined ? ps.join(", ") : `SAFE ${cap}: ${ps.join(", ")}`));
-    lines.push(`PLACE ${groups.join("; ")};`);
-  }
-  const marked = names.places
-    .map((p) => [names.place.get(p.id)!, evalCount(net, p.marking, `The marking of "${p.name}"`)] as const)
-    .filter(([, m]) => m > 0);
-  lines.push(`MARKING ${marked.map(([p, m]) => `${p} : ${m}`).join(", ")};`);
-  const arcs = arcsOf(net, names);
-  for (const t of names.transitions) {
-    const { consume, produce } = ordinaryArcs(net, names, t, arcs);
-    const list = (m: Map<string, number>) => [...m].filter(([, w]) => w > 0).map(([p, w]) => `${p} : ${w}`).join(", ");
-    lines.push(`TRANSITION ${names.transition.get(t.id)}`);
-    lines.push(`  CONSUME ${list(consume)};`);
-    lines.push(`  PRODUCE ${list(produce)};`);
-  }
+  const declared = [...groups].filter(([, ps]) => ps.length).map(([most, ps]) => `${most === Infinity ? "" : `SAFE ${most}: `}${ps.join(", ")}`);
+  lines.push(`PLACE ${declared.join("; ")};`);
+  const list = (m: Iterable<[string, number]>) => [...m].filter(([, n]) => n > 0).map(([p, n]) => `${p} : ${n}`).join(", ");
+  lines.push(`MARKING ${list(places.map((p) => [p.name, p.marking]))};`);
+  for (const t of transitions) lines.push(`TRANSITION ${t.name}`, `  CONSUME ${list(t.need)};`, `  PRODUCE ${list(returned(t))};`);
   return lines.join("\n") + "\n";
 }

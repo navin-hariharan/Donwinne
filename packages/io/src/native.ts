@@ -407,7 +407,10 @@ function readDeclarations(r: Reader, raw: unknown, netClass: NetClass): Declarat
   return decls;
 }
 
-const COLOR_RE = /^(#[0-9a-fA-F]{3,8}|[a-zA-Z]+|rgba?\([^)]*\)|hsla?\([^)]*\))$/;
+/** A colour as CSS writes it: a name, a hexadecimal number, or rgb() and hsl() of numbers. */
+export function isColour(s: string): boolean {
+  return /^(#[0-9a-fA-F]{3,8}|[a-zA-Z]+|(rgb|hsl)a?\([0-9a-z.,%/\s+-]*\))$/.test(s.trim());
+}
 
 class Reader {
   object(v: unknown, what: string): Record<string, unknown> {
@@ -449,7 +452,7 @@ class Reader {
   }
   color(v: unknown, what: string): string {
     const s = this.str(v, what);
-    if (!COLOR_RE.test(s.trim())) throw new Error(`${what} must be a colour such as "#fde68a"; got ${JSON.stringify(s)}.`);
+    if (!isColour(s)) throw new Error(`${what} must be a colour such as "#fde68a"; got ${JSON.stringify(s)}.`);
     return s;
   }
   point(v: unknown, what: string): Point {

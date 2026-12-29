@@ -12,9 +12,11 @@ import {
   evaluate,
   identifiers,
   initialMarking,
+  inlineFunctions,
   isColoured,
   isContinuousPlace,
   isFaultTree,
+  namesUsed,
   num,
   showValue,
   timeBase,
@@ -23,6 +25,13 @@ import { unfold, type UnfoldMapping } from "@pns/sim";
 import type { NodeRef } from "./types";
 
 export type PTArcKind = "normal" | "read" | "inhibitor" | "reset" | "equal";
+
+/** The largest token count of a place: the state space holds markings as 32-bit numbers. */
+export const MAX_TOKENS = 2_147_483_647;
+const MAX_TOKENS_TEXT = MAX_TOKENS.toLocaleString("en-US");
+
+/** Largest incidence matrix (places × transitions) that is built; beyond it a browser runs out of memory. */
+export const MAX_MATRIX_CELLS = 5_000_000;
 
 export interface PTArc {
   /** Id of the arc in the analysed net. */
@@ -36,6 +45,12 @@ export interface PTArc {
   weight: number | null;
   /** Marking-dependent weight expression. */
   expr?: Expr;
+  /** The places whose markings a marking-dependent weight reads. */
+  reads?: number[];
+  /** The marking-dependent weight as written in the net. */
+  text?: string;
+  /** The same for equal marking-dependent weights only: functions written out, with the constants used. */
+  definition?: string;
   /** Readable form for messages, e.g. "P1 → t2". */
   label: string;
 }
@@ -72,6 +87,29 @@ function colourName(text: string): string {
 
 const EMPTY: Omit<PTNet, "warnings" | "errors"> = { places: [], transitions: [], arcs: [], m0: [], capacity: [], unfolded: false };
 
+/** A text that is the same for equal marking-dependent weights: what the inscription computes, not how it is written. */
+function definitionOf(cn: CompiledNet, e: Expr): string {
+  let written = e;
+  try {
+    written = inlineFunctions(e, cn.functions);
+  } catch {
+    // Its evaluation reports the problem.
+  }
+  const constants = [...identifiers(written)].filter((n) => cn.constants.has(n)).sort();
+  return JSON.stringify([written, constants.map((n) => [n, showValue(cn.constants.get(n)!)])]);
+}
+
+/** Why a net is too large for the matrix-based analyses, or undefined if it is not. */
+export function matrixProblem(pt: PTNet): string | undefined {
+  const n = pt.places.length;
+  const m = pt.transitions.length;
+  if (n * m <= MAX_MATRIX_CELLS) return undefined;
+  return `The net is too large for this analysis: its incidence matrix would have ${n.toLocaleString("en-US")} rows (places) and ${m.toLocaleString("en-US")} columns (transitions), more than ${MAX_MATRIX_CELLS.toLocaleString("en-US")} entries.`;
+}
+
+/** The view of a net that cannot be analysed, with the reasons. */
+export const emptyView = (warnings: string[], errors: string[]): PTNet => ({ ...EMPTY, warnings, errors });
+
 /**
  * Build the P/T view of a net. Never throws: problems end up in `errors` (the state space is then
  * not explored) or `warnings` (limits of the analysis).
@@ -81,7 +119,7 @@ export function toPTNet(net: Net): PTNet {
   const errors: string[] = [];
   if (isFaultTree(net.netClass)) {
     warnings.push("Fault trees have no places or transitions; use the fault tree analysis instead.");
-    return { ...EMPTY, warnings, errors };
+    return emptyView(warnings, errors);
   }
 
   // 1. Coloured nets: unfold.
@@ -95,7 +133,7 @@ export function toPTNet(net: Net): PTNet {
       warnings.push(`Coloured net analysed through its unfolding (${u.net.places.length} places, ${u.net.transitions.length} transitions).`);
     } catch (e) {
       errors.push(`The coloured net cannot be unfolded: ${(e as Error).message}`);
-      return { ...EMPTY, warnings, errors };
+      return emptyView(warnings, errors);
     }
   }
 
@@ -163,6 +201,9 @@ export function toPTNet(net: Net): PTNet {
   // Initial marking and capacities per slot.
   const M0 = initialMarking(cn);
   const m0 = M0.map((m) => m.size);
+  m0.forEach((m, i) => {
+    if (m > MAX_TOKENS) errors.push(`Place ${places[i].name} holds ${m} tokens; the analysis counts up to ${MAX_TOKENS_TEXT}.`);
+  });
   const capacity = cn.slotPlaces.map((members) => {
     const caps = members.map((m) => m.capacity).filter((c): c is number => c !== undefined);
     return caps.length ? Math.min(...caps) : undefined;
@@ -193,9 +234,12 @@ export function toPTNet(net: Net): PTNet {
             if (!Number.isInteger(w) || w < 0) errors.push(`Arc ${label}: the weight must be a whole number of zero or more, got ${w}`);
             else arc.weight = w;
           } catch (e) {
-            const ids = identifiers(a.expr);
-            if ([...ids].some((n) => slotByName.has(n) && !cn.constants.has(n))) {
+            const read = [...namesUsed(a.expr, cn.functions)].filter((n) => slotByName.has(n) && !cn.constants.has(n));
+            if (read.length) {
               arc.expr = a.expr;
+              arc.reads = [...new Set(read.map((n) => slotByName.get(n)!))];
+              arc.text = a.arc.inscription;
+              arc.definition = definitionOf(cn, a.expr);
               warnings.push(`Arc ${label} has a marking-dependent weight; structural results (incidence matrix, invariants, siphons, traps, structural properties) ignore it.`);
             } else errors.push(`Arc ${label}: ${(e as Error).message}`);
           }
@@ -203,6 +247,15 @@ export function toPTNet(net: Net): PTNet {
         arcs.push(arc);
       }
     }
+  }
+  // Several arcs between a place and a transition add up.
+  const totals = new Map<string, number>();
+  for (const a of arcs) {
+    if (a.weight === null) continue;
+    const key = a.kind === "normal" ? `${a.dir}|${a.place}|${a.transition}` : a.arcId;
+    const before = totals.get(key) ?? 0;
+    totals.set(key, before + a.weight);
+    if (before <= MAX_TOKENS && before + a.weight > MAX_TOKENS) errors.push(`Arc ${a.label} has the weight ${before + a.weight}; the analysis counts up to ${MAX_TOKENS_TEXT} tokens.`);
   }
   if (modifiers) warnings.push(`${modifiers} modifier arc${modifiers === 1 ? "" : "s"} ignored: they influence rates only.`);
   if (kinds.has("read")) warnings.push("Read arcs are treated as self-loops (an input and an output arc of the same weight) by the structural analysis.");
@@ -234,6 +287,8 @@ export function toPTNet(net: Net): PTNet {
 export function structuralMatrices(pt: PTNet): { pre: number[][]; post: number[][]; ignoredArcs: string[] } {
   const n = pt.places.length;
   const m = pt.transitions.length;
+  const problem = matrixProblem(pt);
+  if (problem) throw new Error(problem);
   const pre = Array.from({ length: n }, () => new Array<number>(m).fill(0));
   const post = Array.from({ length: n }, () => new Array<number>(m).fill(0));
   const ignoredArcs: string[] = [];

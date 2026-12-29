@@ -1,8 +1,11 @@
-import React, { useEffect, useRef, useState } from "react";
-import { AnalysisReport, Invariant, NodeRef, ReachabilityCheck, Status, SummaryItem, analyseNet, checkReachability } from "@pns/analysis";
+import React, { useEffect, useState } from "react";
+import type { Net } from "@pns/core";
+import type { AnalysisReport, Invariant, NodeRef, ReachabilityCheck, Status, SummaryItem } from "@pns/analysis";
 import { useStore } from "./store";
-import { downloadText } from "./fileOps";
+import { useBackground } from "./background";
+import { downloadText, fileNameFor } from "./fileOps";
 import { showHighlighted } from "./Canvas";
+import { NumInput } from "./NumInput";
 
 /** Properties where "yes" is bad news, so the colours flip. */
 const YES_IS_BAD = new Set(["deadTransitions", "inputTransitions", "outputTransitions", "inputPlaces", "outputPlaces", "isolatedNodes"]);
@@ -21,60 +24,67 @@ function StatusPill({ status, t }: { status: Status; t: "good" | "bad" | "neutra
 
 type Tab = "summary" | "liveness" | "reach" | "invariants" | "structure" | "siphons" | "matrix";
 
+/** The last analysis: the window closes to show a result on the canvas, and has it again when it comes back. */
+let last: { report: AnalysisReport; net: Net; limit: number; tab: Tab } | null = null;
+
 /** Qualitative analysis (what Charlie computes for Snoopy users), built in: properties, invariants, siphons and traps. */
 export function AnalysisDialog({ Modal, close }: { Modal: React.ComponentType<{ title: string; onClose: () => void; wide?: boolean; children: React.ReactNode }>; close: () => void }) {
   const net = useStore((s) => s.net);
-  const [limit, setLimit] = useState(100000);
-  const [report, setReport] = useState<AnalysisReport | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [tab, setTab] = useState<Tab>("summary");
-  const abort = useRef<AbortController | null>(null);
+  const [kept] = useState(last?.net === net ? last : null);
+  const [limit, setLimit] = useState(kept?.limit ?? 100000);
+  const [done, setDone] = useState<{ report: AnalysisReport; net: Net } | null>(kept);
+  const [tab, setTab] = useState<Tab>(kept?.tab ?? "summary");
+  const { ask, work, stop, busy, error } = useBackground();
+  const report = done?.report;
 
-  const run = () => {
-    setBusy(true);
-    setError(null);
-    abort.current = new AbortController();
-    // Let the dialog paint "Analysing…" before the (synchronous) analysis starts.
-    setTimeout(() => {
-      try {
-        setReport(analyseNet(useStore.getState().net, { maxStates: limit, signal: abort.current?.signal }));
-      } catch (e) {
-        if ((e as Error).name !== "AbortError") setError((e as Error).message);
-      }
-      setBusy(false);
-    }, 30);
-  };
-  useEffect(run, []); // eslint-disable-line react-hooks/exhaustive-deps
+  const run = () =>
+    work(async () => {
+      const net = useStore.getState().net;
+      setDone({ report: await ask("analyse", { net, maxStates: limit }), net });
+    });
+  useEffect(() => {
+    if (!kept) void run();
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    if (done) last = { ...done, limit, tab };
+  }, [done, limit, tab]);
 
   const show = (ids: string[]) => {
     // Highlight them and bring them into view (on their page), not only mark them off-screen.
     showHighlighted(ids);
   };
 
-  const stale = report && (report.net.name !== net.name || report.net.netClass !== net.netClass);
-
   return (
     <Modal title="Net properties and invariants" onClose={close} wide>
       <div className="rg-head">
         <label>
           Explore up to{" "}
-          <input type="number" min={100} max={2000000} step={1000} value={limit} onChange={(e) => setLimit(Math.max(100, Number(e.target.value) || 100))} style={{ width: 110 }} /> states
+          <NumInput integer min={100} max={2000000} value={limit} onChange={setLimit} style={{ width: 110 }} /> states
         </label>
-        <button className="small" onClick={run} disabled={busy}>
-          {busy ? "Analysing…" : "Analyse again"}
-        </button>
+        {busy ? (
+          <button className="small" onClick={stop} data-testid="analysis-stop">
+            Stop
+          </button>
+        ) : (
+          <button className="small" onClick={() => void run()}>
+            {report ? "Analyse again" : "Analyse"}
+          </button>
+        )}
         {report && (
-          <button className="small" onClick={() => downloadText(`${net.name || "net"}-analysis.txt`, reportText(report), "text/plain")}>
+          <button className="small" onClick={() => downloadText(fileNameFor(net.name, "-analysis.txt"), reportText(report), "text/plain")}>
             Save report
           </button>
         )}
       </div>
-      {busy && !report && <p className="muted">Analysing the net…</p>}
+      {busy && (
+        <p className="muted" role="status">
+          Analysing the net…
+        </p>
+      )}
       {error && <p className="error-text">{error}</p>}
       {report && (
         <>
-          {stale && <p className="warn-text small">The model changed since this analysis. Press Analyse again.</p>}
+          {done!.net !== net && <p className="warn-text small">The model changed since this analysis. Press Analyse again.</p>}
           <div className="stat-row">
             {(["bounded", "live", "deadlockFree", "reversible"] as const).map((k) => {
               const it = report.summary.find((s) => s.key === k);
@@ -304,11 +314,10 @@ function Reachability({ report, limit }: { report: AnalysisReport; limit: number
   const initial = () => P.map((p) => `${p.name} = 0`).join("\n");
   const [text, setText] = useState(initial);
   const [result, setResult] = useState<ReachabilityCheck | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const check = () => {
-    setError(null);
-    setResult(null);
-    try {
+  const { ask, work, stop, busy, error } = useBackground();
+  const check = () =>
+    work(async () => {
+      setResult(null);
       const target: Record<string, number> = {};
       for (const line of text.split(/[\n;]/)) {
         const t = line.trim();
@@ -317,11 +326,8 @@ function Reachability({ report, limit }: { report: AnalysisReport; limit: number
         if (!m) throw new Error(`Write each place as "name = tokens": ${t}`);
         target[m[1].trim()] = Number(m[2]);
       }
-      setResult(checkReachability(useStore.getState().net, target, { maxStates: limit }));
-    } catch (e) {
-      setError((e as Error).message);
-    }
-  };
+      setResult(await ask("reachable", { net: useStore.getState().net, target, maxStates: limit }));
+    });
   return (
     <>
       <p className="muted small">
@@ -329,9 +335,15 @@ function Reachability({ report, limit }: { report: AnalysisReport; limit: number
       </p>
       <textarea className="mono" rows={Math.min(10, Math.max(3, P.length))} value={text} onChange={(e) => setText(e.target.value)} style={{ width: "100%" }} aria-label="Marking to look for" />
       <div className="rg-head">
-        <button className="small" onClick={check}>
-          Check reachability
-        </button>
+        {busy ? (
+          <button className="small" onClick={stop}>
+            Stop
+          </button>
+        ) : (
+          <button className="small" onClick={() => void check()}>
+            Check reachability
+          </button>
+        )}
         <button className="small" onClick={() => setText(initial())}>
           Reset
         </button>
@@ -348,7 +360,6 @@ function Reachability({ report, limit }: { report: AnalysisReport; limit: number
     </>
   );
 }
-
 
 function SummaryList({ items, show }: { items: SummaryItem[]; show: (ids: string[]) => void }) {
   return (

@@ -34,8 +34,8 @@ export function binomial(m: number, w: number): number {
 }
 
 /**
- * Evaluation environment for rate functions. Place names evaluate to their current marking,
- * then constants, enum colour values and the simulation interval constants `_SimStart`/`_SimEnd`.
+ * Evaluation environment for rate functions: constants (also the simulation interval, `_SimStart`
+ * and `_SimEnd`), places, which stand for their current marking, and enum colour values.
  * The fields are mutated by the simulator before each evaluation (no allocation per step).
  */
 export class RateEnv implements EvalEnv {
@@ -54,10 +54,10 @@ export class RateEnv implements EvalEnv {
   ) {}
 
   lookup(name: string): Value | undefined {
-    const s = this.slotByName.get(name);
-    if (s !== undefined) return this.x[s];
     const c = this.constants.get(name);
     if (c !== undefined) return c;
+    const s = this.slotByName.get(name);
+    if (s !== undefined) return this.x[s];
     if (this.enums.has(name) || name === "dot") return name;
     return undefined;
   }

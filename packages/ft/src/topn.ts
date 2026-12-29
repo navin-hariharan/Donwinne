@@ -4,11 +4,14 @@ import { Arc, ArcKind, Net, Place, Transition, emptyNet } from "@pns/core";
 import { FTModel, buildModel, eventProbability } from "./structure";
 import { layoutFaultTree } from "./layout";
 
+/** Weight of the immediate transitions that wait until everything that fails at the same moment has failed. */
+const LAST = "0.000000001";
+
 /**
  * Translate a fault tree into an equivalent stochastic Petri net for the stochastic simulator.
  *
  * Every event and gate X gets two complementary places `X_ok` and `X_failed` (one token between
- * them), so the net is 1-safe and gates test their inputs with read arcs only:
+ * them), and gates test their inputs with read arcs only:
  * - Basic events with a failure rate: stochastic transition `X_fail` (rate λ) from `X_ok` to
  *   `X_failed`, and `X_repair` (rate μ) back when there is a repair rate. Events with only a
  *   probability p start in `X_init` and immediately choose `X_failed` (weight p) or `X_ok` (1 − p).
@@ -16,8 +19,11 @@ import { layoutFaultTree } from "./layout";
  *   failure condition of the gate holds (one transition per condition, e.g. per input of an OR),
  *   and back to `X_ok` as soon as a repair condition holds. Conditions are read from the inputs'
  *   `_ok`/`_failed` places. AND/INHIBIT/COND, OR, XOR (exactly one), NOT and k-of-n are exact.
- * - PAND: progress places `X_p0 … X_p(n−1)` record how many inputs failed in order; an input failing
- *   out of order moves the gate to `X_blocked`, which is left when all inputs are repaired.
+ * - XOR and k-of-n: the places `X_inputs_ok` and `X_inputs_failed` count the inputs. A transition for each
+ *   choice of k inputs would be millions of them for 12 out of 24.
+ * - PAND: for each input U but the first, a token moves from `X_in_order_U` to `X_early_U` when U is failed
+ *   while the input before it works, and back when U is repaired. The gate fails when all inputs are failed
+ *   and none is early. Inputs that fail at the same moment are in order.
  * - SPARE (cold): a place `X_use_U` per unit marks the unit in use; the unit's failure transition
  *   reads it, so dormant spares do not fail. When the unit in use fails, the first working unit
  *   is switched in.
@@ -29,10 +35,10 @@ export function faultTreeToPetriNet(net: Net): Net {
   const m = buildModel(net);
   const out = emptyNet("stochastic", `${net.name} (Petri net)`);
   out.declarations.constants = net.declarations.constants.map((c) => ({ ...c }));
-  out.comment = `Translated from the fault tree ${net.name}. The top event has occurred when ${placeBase(m, m.top)}_failed is marked.`;
 
   // Positions from a widened tree layout.
-  const fanout = Math.max(2, ...[...m.nodes.values()].map((n) => n.inputs.length + 1));
+  let fanout = 2;
+  for (const n of m.nodes.values()) fanout = Math.max(fanout, n.inputs.length + 1);
   const DX = Math.max(200, 50 * fanout);
   const DY = 260;
   const laid = layoutFaultTree(net, { dx: DX, dy: DY, x0: 120, y0: 80 });
@@ -61,8 +67,8 @@ export function faultTreeToPetriNet(net: Net): Net {
     out.transitions.push(t);
     return t.id;
   };
-  const arc = (source: string, target: string, kind: ArcKind = "normal") => {
-    const a: Arc = { id: `a${++seq}`, source, target, kind, inscription: "1" };
+  const arc = (source: string, target: string, kind: ArcKind = "normal", weight = 1) => {
+    const a: Arc = { id: `a${++seq}`, source, target, kind, inscription: String(weight) };
     out.arcs.push(a);
   };
 
@@ -90,52 +96,68 @@ export function faultTreeToPetriNet(net: Net): Net {
   const ok = new Map<string, string>();
   const bad = new Map<string, string>();
   const spareUse = new Map<string, string>(); // basic id -> use place of the spare gate controlling it
+  const counts = new Map<string, { ok: string; bad: string }>(); // XOR and k-of-n gates -> places that count their inputs
+  const countedBy = new Map<string, string[]>(); // node id -> the gates that count it
+  /** Events that have only a probability are neither ok nor failed until the net has made its first choices. */
+  const undecided = (id: string) => {
+    const d = m.data.get(id);
+    return !!d && d.failureRate === undefined && eventProbability(d, undefined) > 0;
+  };
 
-  // Places first (gates' spare use places must exist before basic event transitions).
+  // Places first: the transitions of an input also change the places of the gates that count it or use it as a spare.
   for (const id of m.order) {
     const { x, y } = posOf(id);
     const base = placeBase(m, id);
     const failedNow = init.get(id)!;
-    ok.set(id, addPlace(`${base}_ok`, x + 30, y, failedNow ? 0 : 1));
+    ok.set(id, addPlace(`${base}_ok`, x + 30, y, failedNow || undecided(id) ? 0 : 1));
     bad.set(id, addPlace(`${base}_failed`, x - 30, y, failedNow ? 1 : 0));
   }
-
-  const row = (x: number, y: number, count: number, i: number) => ({ x: x + (i - (count - 1) / 2) * 45, y });
-  /** One immediate transition per condition; a condition lists places that must be marked (read arcs). */
-  const conditions = (id: string, name: string, conds: string[][], from: string, to: string, yOff: number, extra?: (t: string, i: number) => void) => {
-    const { x, y } = posOf(id);
-    conds.forEach((c, i) => {
-      const p = row(x, y + yOff, conds.length, i);
-      const t = addTransition(`${name}${conds.length > 1 ? `_${i + 1}` : ""}`, p.x, p.y, "immediate", "1");
-      arc(from, t);
-      arc(t, to);
-      for (const r of c) arc(r, t, "read");
-      extra?.(t, i);
-    });
-  };
-  const subsets = <T,>(xs: T[], k: number): T[][] => {
-    if (k === 0) return [[]];
-    if (xs.length < k) return [];
-    const [h, ...rest] = xs;
-    return [...subsets(rest, k - 1).map((s) => [h, ...s]), ...subsets(rest, k)];
-  };
-
   for (const id of m.order) {
     const n = m.nodes.get(id)!;
-    if (n.kind !== "spare") continue;
+    const base = placeBase(m, id);
     const { x, y } = posOf(id);
-    n.units!.forEach((u, i) => {
-      const p = addPlace(`${placeBase(m, id)}_use_${placeBase(m, u)}`, x + (i - (n.units!.length - 1) / 2) * 45, y + 70, i === 0 ? 1 : 0);
-      spareUse.set(u, p);
-    });
+    if (n.kind === "spare")
+      n.units!.forEach((u, i) => {
+        spareUse.set(u, addPlace(`${base}_use_${placeBase(m, u)}`, x + (i - (n.units!.length - 1) / 2) * 45, y + 70, i === 0 ? 1 : 0));
+      });
+    else if (n.kind === "xor" || n.kind === "kofn") {
+      const failedNow = n.inputs.filter((i) => init.get(i)).length;
+      counts.set(id, {
+        ok: addPlace(`${base}_inputs_ok`, x + 30, y + 110, n.inputs.length - failedNow),
+        bad: addPlace(`${base}_inputs_failed`, x - 30, y + 110, failedNow),
+      });
+      for (const i of n.inputs) (countedBy.get(i) ?? countedBy.set(i, []).get(i)!).push(id);
+    }
   }
+
+  /** Transition t makes X fail, or work again: its token moves, and so does one in each gate that counts it. */
+  const changes = (id: string, t: string, fails: boolean, from = (fails ? ok : bad).get(id)!) => {
+    arc(from, t);
+    arc(t, (fails ? bad : ok).get(id)!);
+    for (const g of countedBy.get(id) ?? []) {
+      const c = counts.get(g)!;
+      arc(fails ? c.ok : c.bad, t);
+      arc(t, fails ? c.bad : c.ok);
+    }
+  };
+  /** A place that must hold a number of tokens. */
+  type Holds = [place: string, tokens: number];
+  const marked = (p: string): Holds => [p, 1];
+  /** One immediate transition for each condition under which gate X fails, or works again. */
+  const conditions = (id: string, fails: boolean, conds: Holds[][], yOff: number) => {
+    const { x, y } = posOf(id);
+    const name = `${placeBase(m, id)}_${fails ? "fail" : "restore"}`;
+    conds.forEach((c, i) => {
+      const t = addTransition(`${name}${conds.length > 1 ? `_${i + 1}` : ""}`, x + (i - (conds.length - 1) / 2) * 45, y + yOff, "immediate", "1");
+      changes(id, t, fails);
+      for (const [p, tokens] of c) if (tokens > 0) arc(p, t, "read", tokens);
+    });
+  };
 
   for (const id of m.order) {
     const n = m.nodes.get(id)!;
     const base = placeBase(m, id);
     const { x, y } = posOf(id);
-    const O = ok.get(id)!;
-    const F = bad.get(id)!;
     const iO = n.inputs.map((i) => ok.get(i)!);
     const iF = n.inputs.map((i) => bad.get(i)!);
     switch (n.kind) {
@@ -144,102 +166,69 @@ export function faultTreeToPetriNet(net: Net): Net {
         const src = n.source;
         if (d.failureRate !== undefined) {
           const t = addTransition(`${base}_fail`, x, y + 45, "stochastic", src.failureRate!.trim());
-          arc(O, t);
-          arc(t, F);
+          changes(id, t, true);
           if (spareUse.has(id)) arc(spareUse.get(id)!, t, "read");
           if (d.repairRate !== undefined && d.repairRate > 0) {
             const r = addTransition(`${base}_repair`, x, y - 45, "stochastic", src.repairRate!.trim());
-            arc(F, r);
-            arc(r, O);
+            changes(id, r, false);
           }
-        } else {
-          const p = eventProbability(d, undefined);
-          if (p <= 0) break;
-          // Start undecided: remove the ok token and choose.
-          const okPlace = out.places.find((pl) => pl.id === O)!;
-          okPlace.marking = "0";
+        } else if (undecided(id)) {
           const I = addPlace(`${base}_init`, x, y + 45, 1);
-          if (p >= 1) {
-            const t = addTransition(`${base}_occurs`, x - 25, y + 90, "immediate", "1");
-            arc(I, t);
-            arc(t, F);
-          } else {
-            const t1 = addTransition(`${base}_occurs`, x - 25, y + 90, "immediate", src.probability!.trim());
-            arc(I, t1);
-            arc(t1, F);
+          const certain = eventProbability(d, undefined) >= 1;
+          changes(id, addTransition(`${base}_occurs`, x - 25, y + 90, "immediate", certain ? "1" : src.probability!.trim()), true, I);
+          if (!certain) {
+            // The gates that count this event take it for working until it occurs.
             const t0 = addTransition(`${base}_not_occurs`, x + 25, y + 90, "immediate", `1 - (${src.probability!.trim()})`);
             arc(I, t0);
-            arc(t0, O);
+            arc(t0, ok.get(id)!);
           }
         }
         break;
       }
       case "or":
-        conditions(id, `${base}_fail`, iF.map((f) => [f]), O, F, 60);
-        conditions(id, `${base}_restore`, [iO], F, O, 100);
+        conditions(id, true, iF.map((f) => [marked(f)]), 60);
+        conditions(id, false, [iO.map(marked)], 100);
         break;
       case "and":
-        conditions(id, `${base}_fail`, [iF], O, F, 60);
-        conditions(id, `${base}_restore`, iO.map((o) => [o]), F, O, 100);
+        conditions(id, true, [iF.map(marked)], 60);
+        conditions(id, false, iO.map((o) => [marked(o)]), 100);
         break;
       case "not":
-        conditions(id, `${base}_fail`, [[iO[0]]], O, F, 60);
-        conditions(id, `${base}_restore`, [[iF[0]]], F, O, 100);
+        conditions(id, true, [[marked(iO[0])]], 60);
+        conditions(id, false, [[marked(iF[0])]], 100);
         break;
       case "kofn": {
+        const c = counts.get(id)!;
         const k = n.k ?? 1;
-        const idx = n.inputs.map((_, i) => i);
-        conditions(id, `${base}_fail`, subsets(idx, k).map((s) => s.map((i) => iF[i])), O, F, 60);
-        conditions(id, `${base}_restore`, subsets(idx, n.inputs.length - k + 1).map((s) => s.map((i) => iO[i])), F, O, 100);
+        conditions(id, true, [[[c.bad, k]]], 60);
+        conditions(id, false, [[[c.ok, n.inputs.length - k + 1]]], -60);
         break;
       }
       case "xor": {
-        const idx = n.inputs.map((_, i) => i);
-        conditions(id, `${base}_fail`, idx.map((i) => idx.map((j) => (i === j ? iF[j] : iO[j]))), O, F, 60);
-        conditions(id, `${base}_restore`, [iO, ...subsets(idx, 2).map((s) => s.map((i) => iF[i]))], F, O, 100);
+        const c = counts.get(id)!;
+        conditions(id, true, [[[c.bad, 1], [c.ok, n.inputs.length - 1]]], 60);
+        conditions(id, false, [[[c.ok, n.inputs.length]], [[c.bad, 2]]], -60);
         break;
       }
       case "pand": {
-        const k = n.inputs.length;
-        const prog = Array.from({ length: k }, (_, j) => addPlace(`${base}_p${j}`, x + (j - (k - 1) / 2) * 45, y + 70, j === 0 ? 1 : 0));
-        const blocked = addPlace(`${base}_blocked`, x + ((k + 1) / 2) * 45, y + 70, 0);
-        for (let j = 0; j < k; j++) {
-          // Input j fails next, in order.
-          const t = addTransition(`${base}_step${j}`, x + (j - (k - 1) / 2) * 45, y + 110, "immediate", "1");
-          arc(prog[j], t);
-          arc(iF[j], t, "read");
-          if (j + 1 < k) arc(t, prog[j + 1]);
-          else {
-            arc(O, t);
-            arc(t, F);
-          }
-          // A later input fails first: out of order.
-          for (let l = j + 1; l < k; l++) {
-            const b = addTransition(`${base}_block${j}_${l}`, x + (l - (k - 1) / 2) * 45, y + 150, "immediate", "1");
-            arc(prog[j], b);
-            arc(iF[l], b, "read");
-            arc(b, blocked);
-          }
-          // An input that had failed in order is repaired: fall back.
-          for (let i = 0; i < j; i++) {
-            const r = addTransition(`${base}_back${j}_${i}`, x + (i - (k - 1) / 2) * 45, y + 190, "immediate", "1");
-            arc(prog[j], r);
-            arc(iO[i], r, "read");
-            arc(r, prog[i]);
-          }
-        }
-        // Failed gate: any repair falls back to the progress of the inputs still failed in order.
-        for (let i = 0; i < k; i++) {
-          const r = addTransition(`${base}_restore_${i + 1}`, x + (i - (k - 1) / 2) * 45, y - 60, "immediate", "1");
-          arc(F, r);
-          arc(iO[i], r, "read");
-          arc(r, O);
-          arc(r, prog[i]);
-        }
-        const u = addTransition(`${base}_unblock`, x + ((k + 1) / 2) * 45, y + 110, "immediate", "1");
-        arc(blocked, u);
-        for (const o of iO) arc(o, u, "read");
-        arc(u, prog[0]);
+        const inOrder = n.inputs.slice(1).map((u, i) => {
+          const name = placeBase(m, u);
+          const at = x + (i - (n.inputs.length - 2) / 2) * 90;
+          const early = addPlace(`${base}_early_${name}`, at + 20, y + 110, 0);
+          const good = addPlace(`${base}_in_order_${name}`, at - 20, y + 110, 1);
+          const t = addTransition(`${base}_overtaken_by_${name}`, at, y + 90, "immediate", LAST);
+          arc(good, t);
+          arc(t, early);
+          arc(iF[i + 1], t, "read");
+          arc(iO[i], t, "read");
+          const back = addTransition(`${base}_waits_for_${name}`, at, y + 130, "immediate", "1");
+          arc(early, back);
+          arc(back, good);
+          arc(iO[i + 1], back, "read");
+          return good;
+        });
+        conditions(id, true, [[...iF, ...inOrder].map(marked)], 60);
+        conditions(id, false, iO.map((o) => [marked(o)]), -60);
         break;
       }
       case "spare": {
@@ -248,7 +237,7 @@ export function faultTreeToPetriNet(net: Net): Net {
         us.forEach((a, ia) => {
           us.forEach((b, ib) => {
             if (a === b) return;
-            const t = addTransition(`${base}_switch_${placeBase(m, a)}_${placeBase(m, b)}`, x + (ib - (us.length - 1) / 2) * 45, y + 110 + ia * 30, "immediate", "1");
+            const t = addTransition(`${base}_switch_${placeBase(m, a)}_${placeBase(m, b)}`, x + (ib - (us.length - 1) / 2) * 45, y + 110 + ia * 30, "immediate", LAST);
             arc(spareUse.get(a)!, t);
             arc(t, spareUse.get(b)!);
             arc(iF[ia], t, "read");
@@ -256,12 +245,14 @@ export function faultTreeToPetriNet(net: Net): Net {
             for (let j = 0; j < ib; j++) if (j !== ia) arc(iF[j], t, "read");
           });
         });
-        conditions(id, `${base}_fail`, [iF], O, F, 60);
-        conditions(id, `${base}_restore`, iO.map((o) => [o]), F, O, -60);
+        conditions(id, true, [iF.map(marked)], 60);
+        conditions(id, false, iO.map((o) => [marked(o)]), -60);
         break;
       }
     }
   }
+  const failed = out.places.find((x) => x.id === bad.get(m.top))!.name;
+  out.comment = `Translated from the fault tree ${net.name}. The top event has occurred when ${failed} is marked.`;
   return out;
 }
 

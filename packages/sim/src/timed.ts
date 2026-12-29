@@ -5,7 +5,7 @@
 // keep running; a transition is newly enabled (clock reset) if it is the fired one or was not
 // enabled at the intermediate marking M - pre(t).
 
-import { Binding, CompiledNet, Marking, Net, compile, enabledBindings, envFor, evaluate, fire, initialMarking, num, parse } from "@pns/core";
+import { Binding, CompiledNet, Marking, Net, compile, enabledBindings, envFor, evaluate, fire, initialMarking, isInfinite, num, parse } from "@pns/core";
 
 export interface TimedState {
   cn: CompiledNet;
@@ -52,7 +52,7 @@ const EPS = 1e-9;
 function bound(src: string | undefined, dflt: number, cn: CompiledNet, what: string): number {
   const s = (src ?? "").trim();
   if (!s) return dflt;
-  if (/^(inf|infinity|oo|∞)$/i.test(s)) return Infinity;
+  if (isInfinite(s, cn.constants)) return Infinity;
   const v = num(evaluate(parse(s), envFor(cn, {})));
   if (!(v >= 0)) throw new Error(`${what} must be a number of zero or more`);
   return v;

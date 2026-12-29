@@ -4,6 +4,8 @@
 import {
   ArcKind,
   CArc,
+  CompiledNet,
+  ConstantDecl,
   Expr,
   Net,
   TransitionKind,
@@ -11,7 +13,7 @@ import {
   compile,
   defaultTransitionKind,
   evaluate,
-  identifiers,
+  namesUsed,
   num,
   parse,
   scheduleProblem,
@@ -31,7 +33,7 @@ export class SimulationError extends Error {
 /** An arc of the simulation model. Normal arcs between the same nodes are merged. */
 export interface SimArc extends RateArc {
   expr: Expr | null;
-  /** The weight depends on the marking (arc expression mentions place names). */
+  /** The weight depends on the marking (its expression names places, itself or in a function). */
   dynamic: boolean;
   /** Current weight for non-dynamic arcs (set by parameterize). */
   w: number;
@@ -107,6 +109,55 @@ export interface SimModel {
   warnings: string[];
 }
 
+/** The constants, each after those it refers to; compile reports the ones that go round in circles. */
+function constantsInOrder(cn: CompiledNet): ConstantDecl[] {
+  const decls = cn.net.declarations.constants;
+  const byName = new Map(decls.map((c) => [c.name, c]));
+  const out: ConstantDecl[] = [];
+  const seen = new Set<string>();
+  const visit = (c: ConstantDecl) => {
+    if (seen.has(c.name)) return;
+    seen.add(c.name);
+    let names: Iterable<string> = [];
+    try {
+      names = namesUsed(parse(c.value), cn.functions);
+    } catch {
+      // Reported when the constant is evaluated.
+    }
+    for (const n of names) {
+      const other = byName.get(n);
+      if (other) visit(other);
+    }
+    out.push(c);
+  };
+  decls.forEach(visit);
+  return out;
+}
+
+/**
+ * The arcs that count in mass action: one per place. A place that is both consumed and tested, or
+ * tested twice, counts once, with the largest weight (as in Snoopy).
+ */
+function reactants(inputs: SimArc[]): SimArc[] {
+  const bySlot = new Map<number, SimArc>();
+  for (const a of inputs) {
+    if (a.kind !== "normal" && a.kind !== "read") continue;
+    const other = bySlot.get(a.slot);
+    if (!other || !other.expr || !a.expr) {
+      bySlot.set(a.slot, a);
+      continue;
+    }
+    bySlot.set(a.slot, {
+      slot: a.slot,
+      kind: other.kind === "normal" ? "normal" : a.kind,
+      expr: { k: "call", name: "max", args: [other.expr, a.expr] },
+      dynamic: other.dynamic || a.dynamic,
+      w: 0,
+    });
+  }
+  return [...bySlot.values()];
+}
+
 function tryParse(src: string, what: string, id?: string): Expr {
   try {
     return parse(src);
@@ -129,7 +180,7 @@ export function buildModel(net: Net): SimModel {
   const fuzzy: FuzzyParam[] = [];
 
   const enums = new Set<string>();
-  for (const cs of net.declarations.colourSets) if (cs.type === "enum") for (const v of cs.values ?? []) enums.add(v);
+  for (const cs of net.declarations.colourSets) if (cs.type === "enum" || cs.type === "string") for (const v of cs.values ?? []) enums.add(v);
   const slotByName = new Map<string, number>();
   const env = new RateEnv(slotByName, new Map(), enums);
   env.functions = cn.functions;
@@ -149,9 +200,9 @@ export function buildModel(net: Net): SimModel {
       return { k: "id", name };
     });
 
-  // Constants, evaluated with peak values so later fuzzy arguments can use earlier constants.
+  // Constants, evaluated with peak values so that the arguments of fuzzy numbers can use other constants.
   const constants: SimModel["constants"] = [];
-  for (const c of net.declarations.constants) {
+  for (const c of constantsInOrder(cn)) {
     let expr: Expr | null = null;
     let error: string | undefined;
     try {
@@ -193,7 +244,7 @@ export function buildModel(net: Net): SimModel {
   const refsPlaces = (e: Expr | null, out: Set<number>) => {
     if (!e) return false;
     let any = false;
-    for (const id of identifiers(e)) {
+    for (const id of namesUsed(e, cn.functions)) {
       const s = slotByName.get(id);
       if (s !== undefined) {
         out.add(s);
@@ -204,6 +255,8 @@ export function buildModel(net: Net): SimModel {
   };
 
   const srcTrans = new Map(net.transitions.map((t) => [t.id, t]));
+  /** Places with a capacity that a continuous transition fills. */
+  const unbounded = new Set<string>();
   const transitions: SimTransition[] = cn.transitions.map((ct, index) => {
     const t = srcTrans.get(ct.id)!;
     let declared: TransitionKind = t.kind ?? defaultTransitionKind(net.netClass) ?? "stochastic";
@@ -255,6 +308,7 @@ export function buildModel(net: Net): SimModel {
     for (const a of inputs) if ((a.kind === "normal" || a.kind === "reset") && !slotFixed[a.slot]) changes.add(a.slot);
     for (const a of outputs) if (!slotFixed[a.slot]) changes.add(a.slot);
     if (kind === "continuous") {
+      for (const s of capacitySlots) unbounded.add(slotPlace[s].name);
       for (const a of [...inputs, ...outputs])
         if ((a.kind === "normal" || a.kind === "reset") && !slotContinuous[a.slot] && !slotFixed[a.slot])
           throw new SimulationError(`Continuous transition ${t.name} cannot change the discrete place ${slotPlace[a.slot].name}; use a read or inhibitor arc`, t.id);
@@ -267,7 +321,7 @@ export function buildModel(net: Net): SimModel {
       continuous: kind === "continuous",
       inputs,
       outputs,
-      maPre: inputs.filter((a) => a.kind === "normal" || a.kind === "read"),
+      maPre: reactants(inputs),
       rate: liftedRate,
       schedule: liftedSchedule,
       sched: { begin: 0, rep: 0, end: 0 },
@@ -276,6 +330,8 @@ export function buildModel(net: Net): SimModel {
       capacitySlots,
     };
   });
+
+  if (unbounded.size) warnings.push(`Continuous transitions do not stop at the capacity of a place (${[...unbounded].join(", ")})`);
 
   const observers: SimObserver[] = (net.declarations.observers ?? []).map((o) => ({
     name: o.name,
@@ -393,7 +449,7 @@ export function parameterize(model: SimModel, opts: { fuzzyValues?: number[]; st
     }
   }
   for (const t of model.transitions) {
-    for (const a of [...t.inputs, ...t.outputs]) {
+    for (const a of new Set([...t.inputs, ...t.outputs, ...t.maPre])) {
       if (a.dynamic) continue;
       try {
         a.w = a.expr ? num(evaluate(a.expr, env)) : 0;

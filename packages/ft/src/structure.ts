@@ -32,20 +32,24 @@ export function treeOf(net: Net): { nodes: FTNode[]; edges: FTEdge[] } {
 }
 
 /**
- * Inputs of a node in their logical order: left to right by x coordinate, ties broken by edge order.
+ * The inputs of every node in their logical order: left to right by x coordinate, ties broken by edge order.
  * The order matters for PAND (failure order), SPARE (primary first) and FDEP (trigger first).
  * A doubled connection counts once, as validation says ("connected … twice"): otherwise an XOR
  * or k-of-n gate would count the same input twice. Self-loops (an error) are left out.
  */
-export function orderedInputs(net: Net, id: string): string[] {
+export function inputsInOrder(net: Net): (id: string) => string[] {
   const { nodes, edges } = treeOf(net);
-  const byId = new Map(nodes.map((n) => [n.id, n]));
-  const seen = new Set<string>();
-  return edges
-    .map((e, i) => ({ e, i }))
-    .filter(({ e }) => e.target === id && e.source !== id && byId.has(e.source) && !seen.has(e.source) && !!seen.add(e.source))
-    .sort((a, b) => byId.get(a.e.source)!.x - byId.get(b.e.source)!.x || a.i - b.i)
-    .map(({ e }) => e.source);
+  const x = new Map(nodes.map((n) => [n.id, n.x]));
+  const inputs = new Map<string, Set<string>>();
+  for (const { source, target } of edges)
+    if (source !== target && x.has(source)) (inputs.get(target) ?? inputs.set(target, new Set()).get(target)!).add(source);
+  const ordered = new Map([...inputs].map(([id, from]) => [id, [...from].sort((a, b) => x.get(a)! - x.get(b)!)]));
+  return (id) => ordered.get(id) ?? [];
+}
+
+/** The inputs of one node (see {@link inputsInOrder}). */
+export function orderedInputs(net: Net, id: string): string[] {
+  return inputsInOrder(net)(id);
 }
 
 /** An environment that resolves the net's constants (later constants may use earlier ones). */
@@ -140,6 +144,7 @@ export function validateFaultTree(net: Net): Problem[] {
   }
   const { nodes, edges } = net.faultTree;
   const xft = net.netClass === "extendedFaultTree";
+  const ordered = inputsInOrder(net);
   const byId = new Map<string, FTNode>();
   for (const n of nodes) {
     if (byId.has(n.id)) err(`Two nodes have the id ${n.id}`, n.id);
@@ -252,14 +257,20 @@ export function validateFaultTree(net: Net): Problem[] {
         break;
       case "fdep": {
         if (nin < 2) err(`${name} (FDEP) needs a trigger and at least one dependent event`, n.id);
-        const ordered = orderedInputs(net, n.id);
-        for (const s of ordered.slice(1))
+        for (const s of ordered(n.id).slice(1))
           if (!isLeaf(byId.get(s)!.type)) err(`${name} (FDEP): the dependent inputs must be basic events`, n.id);
         break;
       }
     }
     if (isGate(n.type) && nout === 0 && n.type !== "fdep") warn(`The output of ${name} is not connected`, n.id);
   }
+
+  // A unit that is in use in one SPARE gate is not there for another, which no analysis here takes into account.
+  const spareGates = new Map<string, string[]>();
+  for (const g of nodes) if (g.type === "spare") for (const u of ordered(g.id)) (spareGates.get(u) ?? spareGates.set(u, []).get(u)!).push(g.name || g.id);
+  for (const [u, gates] of spareGates)
+    if (gates.length > 1)
+      err(`${byId.get(u)!.name || u} is an input of more than one SPARE gate (${gates.join(" and ")}). Give each gate a spare of its own: sharing one is not supported`, u);
 
   // Cycles (iterative colouring DFS over input edges).
   const colour = new Map<string, number>();
@@ -356,11 +367,12 @@ export function buildModel(net: Net): FTModel {
   const byId = new Map(nodes.map((n) => [n.id, n]));
   const top = nodes.find((n) => n.type === "top")!;
   const env = constantsEnv(net);
+  const inputsOf = inputsInOrder(net);
 
   const triggers = new Map<string, string[]>();
   for (const g of nodes)
     if (g.type === "fdep") {
-      const ins = orderedInputs(net, g.id);
+      const ins = inputsOf(g.id);
       for (const d of ins.slice(1)) (triggers.get(d) ?? triggers.set(d, []).get(d)!).push(ins[0]);
     }
   const eff = (id: string) => (triggers.has(id) ? `${id}#fdep` : id);
@@ -372,7 +384,7 @@ export function buildModel(net: Net): FTModel {
       return { id, kind: "or", inputs: [d, ...triggers.get(d)!.map(eff)], source: byId.get(d)!, synthetic: true };
     }
     const n = byId.get(id)!;
-    const ins = orderedInputs(net, id);
+    const ins = inputsOf(id);
     switch (n.type) {
       case "basic":
       case "undeveloped":

@@ -48,12 +48,25 @@ function shape(net: Net) {
   };
 }
 
+/** The net without the constants that stand for colours or truth values: constants in CANDL are numbers. */
+function withoutNamedColours(net: Net): Net {
+  const colours = new Set(net.declarations.colourSets.flatMap((c) => c.values ?? []));
+  const named = net.declarations.constants.filter((c) => colours.has(c.value) || /[<>=]/.test(c.value));
+  const written = (src: string) => named.reduce((s, c) => s.replace(new RegExp(`\\b${c.name}\\b`, "g"), c.value), src);
+  return {
+    ...net,
+    declarations: { ...net.declarations, constants: net.declarations.constants.filter((c) => !named.includes(c)) },
+    transitions: net.transitions.map((t) => (t.guard ? { ...t, guard: written(t.guard) } : t)),
+    arcs: net.arcs.map((a) => ({ ...a, inscription: written(a.inscription) })),
+  };
+}
+
 /** Export -> import -> same structure, and a second export gives the same text. */
 function roundTrip(net: Net) {
   const text = exportCandl(net);
   const { net: back, warnings } = importAndl(text);
   expect(warnings).toEqual([]);
-  expect(shape(back)).toEqual(shape(net));
+  expect(shape(back)).toEqual(shape(withoutNamedColours(net)));
   expect(exportCandl(back)).toBe(text);
   return { text, back };
 }
@@ -79,6 +92,7 @@ function allFeatures(netClass: NetClass): Net {
   net.declarations.variables = [
     { name: "x", colourSet: "Odd" },
     { name: "c", colourSet: "E" },
+    { name: "i", colourSet: "I" },
   ];
   net.declarations.functions = [{ name: "dbl", params: ["x"], body: "2 * x" }];
   net.declarations.observers = [
@@ -170,7 +184,7 @@ transitions:
     ;
 }
 `);
-    expect(warnings).toEqual([]);
+    expect(warnings).toEqual(['The colour set "Slot" (1-N) has the fixed bounds 1 and 3 here: change them too if you change the constants.']);
     expect(net.netClass).toBe("colouredStochastic");
     expect(net.declarations.colourSets).toEqual([
       { name: "Dot", type: "dot" },
@@ -185,7 +199,7 @@ transitions:
     ]);
     expect(net.places.map((p) => [p.name, p.colourSet, p.marking])).toEqual([
       ["Free", "Slot", "all(Slot)"],
-      ["Queue", "Kind", "2`a++b"],
+      ["Queue", "Kind", "2`a ++ b"],
       ["Bell", "Dot", "1"],
     ]);
     expect(net.transitions[0].guard).toBe("i <> j");
@@ -197,7 +211,7 @@ transitions:
   });
 
   it("reports what it cannot read", () => {
-    expect(() => importAndl("colpn [x] { colorsets: Int I = {1, 3}; }")).toThrow(/not a range of consecutive numbers/);
+    expect(() => importAndl("colpn [x] { colorsets: Low = Slot[x < 3]; }")).toThrow(/unknown colour set "Slot"/);
     expect(() => importAndl("colpn [x] { colorsets: Enum E = red; }")).toThrow(/cannot read the definition of the colour set "E"/);
     expect(() => importAndl("pn [x] { places: Dot P = 1; }")).toThrow(/looks like a coloured place/);
     expect(() => importAndl("foo [x] { }")).toThrow(/unknown net type "foo"/);
@@ -211,7 +225,7 @@ describe("timed and music nets as ANDL", () => {
       const text = exportAndl(ex);
       const [note, header] = text.split("\n");
       expect(note).toMatch(c === "timed" ? /^\/\/ Timed net .* firing intervals of 3 transitions were dropped\.$/ : /^\/\/ Music net .* sounds of 8 transitions were dropped\.$/);
-      expect(header).toBe(`xpn [${ex.name}]`);
+      expect(header).toBe(`xpn [${ex.name.replace(/\W+/g, "_")}]`);
       const { net, warnings } = importAndl(text);
       expect(warnings).toEqual([]);
       expect(net.netClass).toBe("xpt");
@@ -224,9 +238,10 @@ describe("TINA and LoLA arcs", () => {
   it("TINA writes read, inhibitor and equal arcs and refuses only reset arcs", () => {
     const net = xptNet();
     const reset = net.arcs.find((a) => a.kind === "reset")!;
-    expect(() => exportTina(net)).toThrow('TINA has no reset arcs (found one at "p" -> "t"). Reset arcs can be exported as Snoopy, PNML, ANDL, APNN or PRISM.');
+    expect(() => exportTina(net)).toThrow('TINA has no reset arcs (found one at "p" -> "t"). Reset arcs can be exported as Snoopy, PNML, ANDL or APNN.');
     net.arcs = net.arcs.filter((a) => a !== reset);
-    expect(exportTina(net)).toContain("tr t p p?2 p?-3 p?5 p?-6 -> q");
+    // Both arcs into p at least 5 and fewer than 3 tokens: the net's transition can never fire.
+    expect(exportTina(net)).toContain("tr t p p?5 p?-3 -> q");
     const zero = xptNet();
     zero.arcs = zero.arcs.filter((a) => a.kind === "equal" || a.id === "out");
     zero.arcs[0].inscription = "0";
@@ -238,13 +253,13 @@ describe("TINA and LoLA arcs", () => {
     expect(() => exportTina(ex)).toThrow(/reset arcs/);
     ex.arcs = ex.arcs.filter((a) => a.kind !== "reset");
     const text = exportTina(ex);
-    expect(text).toContain("tr serve_normal normal_queue urgent_queue?-1 resource?1 -> done");
+    expect(text).toContain("tr serve_normal normal_queue resource?1 urgent_queue?-1 -> done");
   });
 
   it("LoLA names the arc kind and the formats that can write it", () => {
     const net = xptNet();
-    expect(() => exportLola(net)).toThrow('LoLA has no inhibitor arcs (found one at "p" -> "t"). Inhibitor arcs can be exported as Snoopy, PNML, ANDL, APNN, PRISM or TINA.');
+    expect(() => exportLola(net)).toThrow('LoLA has no inhibitor arcs (found one at "p" -> "t"). Inhibitor arcs can be exported as Snoopy, PNML, ANDL, APNN or TINA.');
     net.arcs = net.arcs.filter((a) => a.kind !== "inhibitor" && a.kind !== "equal");
-    expect(() => exportLola(net)).toThrow(/LoLA has no reset arcs .* Reset arcs can be exported as Snoopy, PNML, ANDL, APNN or PRISM\./);
+    expect(() => exportLola(net)).toThrow(/LoLA has no reset arcs .* Reset arcs can be exported as Snoopy, PNML, ANDL or APNN\./);
   });
 });

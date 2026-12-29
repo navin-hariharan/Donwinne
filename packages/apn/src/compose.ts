@@ -17,7 +17,7 @@
 //   thesis does not define that operator; parallelCompose is the disjoint union, and the class checks
 //   accept several roots only when asked to (option `severalRoots`).
 
-import { Arc, ColourSetDecl, Net, Place, Point, ambientCapacity, compile, valueKey } from "@pns/core";
+import { Arc, ColourSetDecl, Net, Place, Point, ambientCapacity, compile, extent, parseCached, valueKey } from "@pns/core";
 import { ApnStructure, StepRoles, analyseApn, controlPlacesOf, incidence, resolvePlace, setGluingFlag } from "./model-structure";
 import { awayFrom, bendArcs, controlSystemPositions, nodePoints, normalise, placeBackwardStep, placeControlSystem, placeForwardStep } from "./model-layout";
 
@@ -121,7 +121,36 @@ function sameColourSet(a: ColourSetDecl, b: ColourSetDecl): boolean {
   return JSON.stringify({ ...a, name: "" }) === JSON.stringify({ ...b, name: "" });
 }
 
+/** Do two expressions say the same, whatever the spaces in them? */
+function sameExpression(a: string, b: string): boolean {
+  if (a.trim() === b.trim()) return true;
+  try {
+    return JSON.stringify(parseCached(a)) === JSON.stringify(parseCached(b));
+  } catch {
+    return false;
+  }
+}
+
+/** What the names in a net's expressions stand for. */
+function nameKinds(net: Net): Map<string, string> {
+  const d = net.declarations;
+  return new Map([
+    ...d.colourSets.flatMap((cs) => [[cs.name, "a colour set"], ...(cs.type === "enum" ? (cs.values ?? []).map((v) => [v, "a colour"]) : [])] as [string, string][]),
+    ...d.variables.map((v): [string, string] => [v.name, "a variable"]),
+    ...d.constants.map((c): [string, string] => [c.name, "a constant"]),
+  ]);
+}
+
+/** The declarations of both nets. A name must mean the same in both, or one of them would change its behaviour. */
 function mergeDeclarations(a: Net, b: Net): Net["declarations"] {
+  const kinds = nameKinds(a);
+  for (const [name, kind] of nameKinds(b)) {
+    const old = kinds.get(name);
+    if (old && old !== kind) {
+      const [first, second] = [old, kind].sort();
+      throw new CompositionError(`${name} is ${first} in one net and ${second} in the other`);
+    }
+  }
   const out: Net["declarations"] = {
     ...a.declarations,
     colourSets: [...a.declarations.colourSets],
@@ -141,14 +170,35 @@ function mergeDeclarations(a: Net, b: Net): Net["declarations"] {
   for (const c of b.declarations.constants) {
     const old = out.constants.find((x) => x.name === c.name);
     if (!old) out.constants.push(c);
-    else if (old.value !== c.value) throw new CompositionError(`Constant ${c.name} has different values in the two nets`);
+    else if (!sameExpression(old.value, c.value)) throw new CompositionError(`Constant ${c.name} has different values in the two nets`);
   }
   if (b.declarations.functions?.length) {
-    const fs = [...(out.functions ?? [])];
-    for (const f of b.declarations.functions) if (!fs.some((x) => x.name === f.name)) fs.push(f);
-    out.functions = fs;
+    out.functions = [...(out.functions ?? [])];
+    for (const f of b.declarations.functions) {
+      const old = out.functions.find((x) => x.name === f.name);
+      if (!old) out.functions.push(f);
+      else if (old.params.join() !== f.params.join() || !sameExpression(old.body, f.body)) throw new CompositionError(`Function ${f.name} is declared differently in the two nets`);
+    }
+  }
+  if (b.declarations.observers?.length) {
+    out.observers = [...(out.observers ?? [])];
+    for (const o of b.declarations.observers) {
+      const old = out.observers.find((x) => x.name === o.name);
+      if (!old) out.observers.push(o);
+      else if (old.kind !== o.kind || !sameExpression(old.expression, o.expression)) throw new CompositionError(`Observer ${o.name} is declared differently in the two nets`);
+    }
   }
   return out;
+}
+
+/**
+ * Def. 8 asks for nets without common elements. Ids are renamed (see disjointCopy), but logical places
+ * of one name are one place, whichever net they come from. The places of `b` that are glued disappear.
+ */
+function noCommonPlaces(a: Net, b: Net, glued: string[] = []): void {
+  const names = new Set(a.places.filter((p) => p.logical).map((p) => p.name));
+  const p = b.places.find((q) => q.logical && names.has(q.name) && !glued.includes(q.id));
+  if (p) throw new CompositionError(`Both nets have a logical place called ${p.name}, and logical places of one name are one place; rename one of them`);
 }
 
 /** A deep copy of `b` whose element and arc ids do not clash with those of `a` (Def. 8 asks for disjoint nets). */
@@ -269,6 +319,7 @@ export function checkForwardComposition(net: Net, gluing: string, step: Net): Ch
     const g = requireGluing(p, gluing);
     const diff = sameKind(net, g, step, step.places.find((x) => x.id === p.st.start)!);
     if (diff) return { ok: false, reason: `C(g) = C_S(p_s) and K(g) = K_S(p_s) are required (Def. 8), but ${diff}` };
+    noCommonPlaces(net, step, [p.st.start]);
     mergeDeclarations(net, step);
     return { ok: true, reason: `Glue ${g.name} with the starting place of ${pname(step, p.st.transition)}` };
   } catch (e) {
@@ -377,6 +428,7 @@ export function checkBackwardComposition(net: Net, g1: string, g2: string, step:
     if (d2) return { ok: false, reason: `C(g2) = C_S(p_f) and K(g2) = K_S(p_f) are required (Def. 12), but ${d2}` };
     if (hasStep(p.sN, a.id, b.id))
       return { ok: false, reason: `There is already a step from ${a.name} to ${b.name}; no other backward composition can be applied on these gluing pairs (Sec. 4.3.2.1)` };
+    noCommonPlaces(net, step, [p.st.start, p.st.finish]);
     mergeDeclarations(net, step);
     return { ok: true, reason: `Glue ${a.name} with p_s and ${b.name} with p_f of ${pname(step, p.st.transition)}` };
   } catch (e) {
@@ -440,13 +492,14 @@ export function backwardCompose(net: Net, g1: string, g2: string, step: Net, opt
 export function parallelCompose(a: Net, b: Net, options: { name?: string; gap?: number } = {}): Net {
   const sa = analyseApn(a);
   const sb = analyseApn(b);
+  noCommonPlaces(a, b);
   const c = disjointCopy(a, b);
   const out = copyNet(a);
   out.name = options.name ?? `${a.name} ∥ ${b.name}`;
   out.netClass = "apn";
   out.declarations = mergeDeclarations(a, b);
-  const right = a.places.length + a.transitions.length ? Math.max(...[...a.places, ...a.transitions].map((n) => n.x)) : 0;
-  const left = c.places.length + c.transitions.length ? Math.min(...[...c.places, ...c.transitions].map((n) => n.x)) : 0;
+  const right = a.places.length + a.transitions.length ? extent([...a.places, ...a.transitions].map((n) => n.x))[1] : 0;
+  const left = c.places.length + c.transitions.length ? extent([...c.places, ...c.transitions].map((n) => n.x))[0] : 0;
   const dx = right - left + (options.gap ?? 160);
   const G = new Set(sa.gluing);
   const idOf = new Map(b.places.map((p, i) => [p.id, c.places[i].id]));

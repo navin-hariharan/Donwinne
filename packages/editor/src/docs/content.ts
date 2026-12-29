@@ -343,6 +343,23 @@ type LinkTarget = { kind: "page"; page: string; anchor: string } | { kind: "exte
 
 const REPO = "https://github.com/navin-hariharan/Donwinne/blob/main/";
 
+/** A link to a section that others can follow: to this site, or from the desktop app to the page on GitHub. */
+export function sectionUrl(page: string, anchor: string, at: Pick<Location, "protocol" | "origin" | "pathname"> = location): string {
+  if (/^https?:$/.test(at.protocol)) return `${at.origin}${at.pathname}#docs/${page}/${encodeURIComponent(anchor)}`;
+  return `${REPO}docs/${DOC_PAGES.find((p) => p.id === page)?.file}#${encodeURIComponent(anchor)}`;
+}
+
+/** The page and section that the end of such an address names. */
+export function sectionOf(hash: string): { page: string; anchor: string } | null {
+  const m = /^#docs\/([\w-]+)(?:\/([^/]*))?$/.exec(hash);
+  if (!m || !DOC_PAGES.some((p) => p.id === m[1])) return null;
+  try {
+    return { page: m[1], anchor: decodeURIComponent(m[2] ?? "") };
+  } catch {
+    return { page: m[1], anchor: "" };
+  }
+}
+
 /** Resolve a link of page `from` (relative to docs/). */
 export function resolveLink(href: string, from: string): LinkTarget {
   if (/^(https?:|mailto:)/i.test(href)) return { kind: "external", href };

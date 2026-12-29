@@ -40,7 +40,7 @@ describe("export watermark", () => {
     const net = sample();
     for (const f of EXPORT_FORMATS) {
       if (f.id === "png" || !f.applies(net.netClass)) continue;
-      const raw = f.run(net);
+      const raw = f.run(net, () => undefined);
       if (typeof raw !== "string") continue;
       const text = markText(f.id, raw);
       // INA and PROD files have no comment syntax: they are written as the tools expect, unmarked.
@@ -58,7 +58,7 @@ describe("export watermark", () => {
   });
 
   it("shows the watermark in SVG and TikZ pictures", () => {
-    const svg = EXPORT_FORMATS.find((f) => f.id === "svg")!.run(sample()) as string;
+    const svg = EXPORT_FORMATS.find((f) => f.id === "svg")!.run(sample(), () => undefined) as string;
     expect(svg).toMatch(new RegExp(`<text[^>]*>${WATERMARK}</text>`));
     expect(netTikz(sample())).toContain(`{${WATERMARK}}`);
   });

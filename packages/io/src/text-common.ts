@@ -2,19 +2,28 @@
 
 import {
   Arc,
+  EvalEnv,
   Expr,
-  FunctionDecl,
   Net,
   NetClass,
   NET_CLASS_LABELS,
   Place,
   Transition,
+  TransitionKind,
   UserFunction,
+  Value,
+  defaultTransitionKind,
+  evaluate,
   inlineFunctions,
   isColoured,
   isFaultTree,
+  num,
   parse,
+  timeBase,
 } from "@pns/core";
+
+/** Told about each thing that a format cannot hold, or that was written in another way. */
+export type Warn = (message: string) => void;
 
 /** Thrown when a net cannot be written in a format; the message says why, in plain language. */
 export class ExportError extends Error {
@@ -28,16 +37,36 @@ export function className(c: NetClass): string {
   return NET_CLASS_LABELS[c] ?? c;
 }
 
-/** Throws unless the net's class is one of `allowed`. */
-export function requireClass(net: Net, format: string, allowed: NetClass[]): void {
+const DISCRETE: NetClass[] = ["pt", "xpt", "timed", "stochastic", "music"];
+
+/** The net classes that each format can hold. Snoopy files and PNML are not listed: they can hold every Petri net. */
+const FORMAT_CLASSES: Record<string, NetClass[]> = {
+  ANDL: ["pt", "xpt", "timed", "music", "stochastic", "continuous", "hybrid"],
+  CANDL: ["coloured", "colouredStochastic", "colouredContinuous", "colouredHybrid"],
+  APNN: DISCRETE,
+  PRISM: ["stochastic"],
+  SBML: ["pt", "xpt", "stochastic", "continuous", "hybrid"],
+  TINA: DISCRETE,
+  LoLA: DISCRETE,
+  INA: DISCRETE,
+  PROD: DISCRETE,
+  Maria: DISCRETE,
+  PEP: DISCRETE,
+  "MC-Kit": DISCRETE,
+};
+
+/** Throws unless the format can hold nets of this class. */
+export function requireClass(net: Net, format: string): void {
+  const allowed = FORMAT_CLASSES[format];
   if (allowed.includes(net.netClass)) return;
   let hint = "";
   if (isFaultTree(net.netClass)) hint = " Fault trees can only be saved in the native, PNML and Snoopy formats.";
   else if (isColoured(net.netClass) && format === "ANDL") hint = " Use the CANDL export for coloured nets.";
-  throw new ExportError(
-    `${format} cannot represent a ${className(net.netClass)}. It supports: ${allowed.map(className).join(", ")}.${hint}`,
-  );
+  const name = className(net.netClass);
+  throw new ExportError(`${format} cannot represent ${/^[AEIOU]/.test(name) ? "an" : "a"} ${name}. It supports: ${allowed.map(className).join(", ")}.${hint}`);
 }
+
+const ALL_FORMATS = ["Snoopy", "PNML", ...Object.keys(FORMAT_CLASSES)];
 
 /**
  * Export formats that can write each arc kind, for error messages. Modifier arcs are left out
@@ -45,11 +74,11 @@ export function requireClass(net: Net, format: string, allowed: NetClass[]): voi
  * keep them are listed.
  */
 const ARC_KIND_FORMATS: Record<Arc["kind"], string[]> = {
-  normal: ["Snoopy", "PNML", "ANDL", "APNN", "PRISM", "SBML", "TINA", "LoLA", "INA", "PROD", "Maria", "PEP", "MC-Kit"],
-  read: ["Snoopy", "PNML", "ANDL", "APNN", "PRISM", "SBML", "TINA", "LoLA", "INA", "PROD", "Maria", "PEP", "MC-Kit"],
-  inhibitor: ["Snoopy", "PNML", "ANDL", "APNN", "PRISM", "TINA"],
-  equal: ["Snoopy", "PNML", "ANDL", "APNN", "PRISM", "TINA"],
-  reset: ["Snoopy", "PNML", "ANDL", "APNN", "PRISM"],
+  normal: ALL_FORMATS,
+  read: ALL_FORMATS,
+  inhibitor: ["Snoopy", "PNML", "ANDL", "CANDL", "APNN", "PRISM", "SBML", "TINA"],
+  equal: ["Snoopy", "PNML", "ANDL", "CANDL", "APNN", "PRISM", "SBML", "TINA"],
+  reset: ["Snoopy", "PNML", "ANDL", "CANDL", "APNN", "PRISM"],
   modifier: ["Snoopy", "PNML", "SBML"],
 };
 
@@ -57,7 +86,9 @@ const ARC_KIND_FORMATS: Record<Arc["kind"], string[]> = {
 export function requireArcKinds(net: Net, format: string, allowed: Arc["kind"][]): void {
   const bad = net.arcs.find((a) => !allowed.includes(a.kind));
   if (!bad) return;
-  const others = ARC_KIND_FORMATS[bad.kind].filter((f) => f !== format);
+  // SBML only has inhibitor and equal arcs as part of a rate.
+  const holds = (f: string) => f !== format && FORMAT_CLASSES[f]?.includes(net.netClass) !== false && (f !== "SBML" || !!timeBase(net.netClass));
+  const others = ARC_KIND_FORMATS[bad.kind].filter(holds);
   const list = others.length > 1 ? `${others.slice(0, -1).join(", ")} or ${others[others.length - 1]}` : others[0];
   throw new ExportError(
     `${format} has no ${bad.kind} arcs (found one at ${describeArc(net, bad)}). ${bad.kind[0].toUpperCase()}${bad.kind.slice(1)} arcs can be exported as ${list}.`,
@@ -108,19 +139,26 @@ export interface Names {
   /** Distinct places (one per logical group). */
   places: Place[];
   transitions: Transition[];
+  /** Another name that is not in use yet. */
+  fresh: (base: string) => string;
 }
 
 export function assignNames(net: Net, prefix = { place: "P", transition: "T" }, reserved?: ReadonlySet<string>): Names {
   const used = new Set<string>();
+  /** The number to try next for each name that was taken: many nodes can have the same name. */
+  const next = new Map<string, number>();
   const unique = (raw: string) => {
     // Format-specific keywords (e.g. PRISM's single-letter property operators) get an underscore.
     const base = reserved?.has(raw) ? `${raw}_` : raw;
     let s = base;
-    for (let i = 2; used.has(s); i++) s = `${base}_${i}`;
+    for (let i = next.get(base) ?? 2; used.has(s); i++) {
+      s = `${base}_${i}`;
+      next.set(base, i + 1);
+    }
     used.add(s);
     return s;
   };
-  const names: Names = { place: new Map(), transition: new Map(), constant: new Map(), byName: new Map(), places: [], transitions: [] };
+  const names: Names = { place: new Map(), transition: new Map(), constant: new Map(), byName: new Map(), places: [], transitions: [], fresh: unique };
   for (const c of net.declarations.constants) {
     const id = unique(sanitize(c.name, "c"));
     names.constant.set(c.name, id);
@@ -147,7 +185,7 @@ export function assignNames(net: Net, prefix = { place: "P", transition: "T" }, 
   return names;
 }
 
-interface ArcEntry {
+export interface ArcEntry {
   place: string;
   arc: Arc;
 }
@@ -168,34 +206,92 @@ export function arcsOf(net: Net, names: Names, opts: { modifiers?: boolean } = {
   return out;
 }
 
+/** The capacities of places by exported name; of logical copies the least one counts. */
+export function capacitiesOf(net: Net, names: Names): Map<string, number> {
+  const out = new Map<string, number>();
+  for (const p of realPlaces(net)) {
+    if (!p.capacity || p.capacity <= 0 || p.fixed) continue;
+    const name = names.place.get(p.id)!;
+    out.set(name, Math.min(p.capacity, out.get(name) ?? Infinity));
+  }
+  return out;
+}
+
 /**
- * The arcs of a transition as an ordinary net sees them: tokens consumed from and produced into each
- * place (by exported place identifier). A read arc of weight r with normal input arcs of total weight
- * n on the same place needs max(n, r) tokens and removes n (each arc is checked on its own), so it
- * becomes a consume of max(n, r) and a produce of the difference: the same interleaving behaviour,
- * for formats without read arcs. Modifier arcs are left out.
+ * What the capacities ask of a transition, for formats without them: it may only fire while each of
+ * these places (by exported name) holds fewer tokens than the bound, which is an expression.
  */
-export function ordinaryArcs(net: Net, names: Names, t: Transition, arcs = arcsOf(net, names)): { consume: Map<string, number>; produce: Map<string, number> } {
-  const { pre, post } = arcs.get(t.id) ?? { pre: [], post: [] };
-  const consume = new Map<string, number>();
-  const produce = new Map<string, number>();
-  const add = (m: Map<string, number>, p: string, w: number) => m.set(p, (m.get(p) ?? 0) + w);
-  const normal = new Map<string, number>();
-  const read = new Map<string, number>();
-  for (const { place, arc } of pre) {
-    const w = evalCount(net, weightOf(arc), `The weight of an arc of "${t.name}"`);
-    if (arc.kind === "read") read.set(place, Math.max(read.get(place) ?? 0, w));
-    else add(normal, place, w);
+export function capacityBounds(capacities: ReadonlyMap<string, number>, { pre, post }: { pre: ArcEntry[]; post: ArcEntry[] }, constant: (src: string) => number | undefined): Map<string, string> {
+  const bounds = new Map<string, string>();
+  if (!capacities.size) return bounds;
+  const weights = (entries: ArcEntry[], place: string) => entries.filter((e) => e.place === place && e.arc.kind === "normal").map((e) => weightOf(e.arc));
+  for (const place of new Set(post.map((e) => e.place))) {
+    const capacity = capacities.get(place);
+    if (capacity === undefined) continue;
+    const emptied = pre.some((e) => e.place === place && e.arc.kind === "reset");
+    const [less, more] = [emptied ? [] : weights(pre, place), weights(post, place)];
+    const sum = (ws: string[]) => ws.reduce<number | undefined>((a, w) => {
+      const v = constant(w);
+      return a === undefined || v === undefined ? undefined : a + v;
+    }, 0);
+    const [consumed, produced] = [sum(less), sum(more)];
+    if (consumed !== undefined && produced !== undefined) {
+      // Emptied first, the place holds in the end what the transition puts there.
+      if (emptied) produced > capacity && bounds.set(place, "0");
+      else if (produced > consumed) bounds.set(place, String(Math.max(0, capacity + 1 - produced + consumed)));
+    } else if (!emptied) bounds.set(place, [String(capacity + 1), ...more.map((w) => `- (${w})`), ...less.map((w) => `+ (${w})`)].join(" "));
   }
-  for (const p of new Set([...normal.keys(), ...read.keys()])) {
-    const n = normal.get(p) ?? 0;
-    const c = Math.max(n, read.get(p) ?? 0);
-    add(consume, p, c);
-    if (c > n) add(produce, p, c - n);
+  return bounds;
+}
+
+/**
+ * The net with a modifier arc from each place that a rate names but that has no arc into the
+ * transition. Snoopy, ANDL and SBML only let a rate use places that are joined to it.
+ */
+export function withModifierArcs(net: Net): Net {
+  if (!timeBase(net.netClass)) return net;
+  const functions = new Map((net.declarations.functions ?? []).map((f) => [f.name, f]));
+  const variables = new Set(net.declarations.variables.map((v) => v.name));
+  const placeNamed = new Map<string, Place>();
+  for (const p of realPlaces(net)) if (p.name && !placeNamed.has(p.name) && !variables.has(p.name)) placeNamed.set(p.name, p);
+  /** Names of places in an expression and in the functions it calls. */
+  const placesIn = (src: string, own: readonly string[] = [], seen = new Set<string>()): Set<string> => {
+    const out = new Set<string>();
+    const stack: Expr[] = [];
+    try {
+      stack.push(parse(src));
+    } catch {
+      return out; // Reported when the net is checked.
+    }
+    while (stack.length) {
+      const e = stack.pop()!;
+      if (e.k === "id" && placeNamed.has(e.name) && !own.includes(e.name)) out.add(e.name);
+      else if (e.k === "bin") stack.push(e.l, e.r);
+      else if (e.k === "un") stack.push(e.e);
+      else if (e.k === "tuple") for (const x of e.items) stack.push(x);
+      else if (e.k === "call") {
+        for (const x of e.args) stack.push(x);
+        const f = functions.get(e.name);
+        if (!f || seen.has(f.name)) continue;
+        seen.add(f.name);
+        for (const p of placesIn(f.body, f.params, seen)) out.add(p);
+      }
+    }
+    return out;
+  };
+  const nameOf = new Map(net.places.map((p) => [p.id, p.name]));
+  const joined = new Map<string, Set<string>>();
+  for (const a of net.arcs) {
+    const place = nameOf.get(a.source);
+    if (place !== undefined) joined.set(a.target, (joined.get(a.target) ?? new Set()).add(place));
   }
-  for (const { place, arc } of post) add(produce, place, evalCount(net, weightOf(arc), `The weight of an arc of "${t.name}"`));
-  for (const m of [consume, produce]) for (const [p, w] of m) if (w === 0) m.delete(p);
-  return { consume, produce };
+  const added: Arc[] = [];
+  for (const t of realTransitions(net)) {
+    if (!t.rate?.trim() || t.kind === "scheduled") continue;
+    for (const place of placesIn(t.rate))
+      if (!joined.get(t.id)?.has(place)) added.push({ id: `${t.id} ${place}`, source: placeNamed.get(place)!.id, target: t.id, kind: "modifier", inscription: "" });
+  }
+  return added.length ? { ...net, arcs: [...net.arcs, ...added] } : net;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -226,77 +322,47 @@ export function parseInlined(net: Net, src: string, what: string): Expr {
   }
 }
 
-/** Evaluates a numeric expression over the net's constants (recursively), or throws. */
-export function evalNumber(net: Net, src: string, what: string): number {
-  const consts = new Map(net.declarations.constants.map((c) => [c.name, c.value]));
-  const seen = new Set<string>();
-  const ev = (e: Expr): number => {
-    switch (e.k) {
-      case "num":
-        return e.v;
-      case "bool":
-        return e.v ? 1 : 0;
-      case "id": {
-        const v = consts.get(e.name);
-        if (v === undefined) throw new ExportError(`${what} uses "${e.name}", which is not a constant.`);
-        if (seen.has(e.name)) throw new ExportError(`The constant "${e.name}" is defined in terms of itself.`);
-        seen.add(e.name);
-        const x = ev(parseInlined(net, v, `The constant "${e.name}"`));
-        seen.delete(e.name);
-        return x;
-      }
-      case "un":
-        if (e.op === "-") return -ev(e.e);
-        break;
-      case "bin": {
-        const l = ev(e.l);
-        const r = ev(e.r);
-        switch (e.op) {
-          case "+":
-            return l + r;
-          case "-":
-            return l - r;
-          case "*":
-            return l * r;
-          case "/":
-            return l / r;
-          case "%":
-            return l % r;
-          case "^":
-            return l ** r;
+/** Evaluates numeric expressions over the net's constants and functions, or throws. */
+export function numberEvaluator(net: Net): (src: string, what: string) => number {
+  const declared = new Map(net.declarations.constants.map((c) => [c.name, c.value]));
+  const values = new Map<string, Value>();
+  const busy = new Set<string>();
+  let functions: Map<string, UserFunction> | undefined;
+  return (src, what) => {
+    if (/^\s*\d+\s*$/.test(src)) return Number(src);
+    const env: EvalEnv = {
+      lookup(name) {
+        const known = values.get(name);
+        if (known !== undefined) return known;
+        const text = declared.get(name);
+        if (text === undefined) throw new ExportError(`${what} uses "${name}", which is not a constant.`);
+        if (busy.has(name)) throw new ExportError(`The constant "${name}" is defined in terms of itself.`);
+        busy.add(name);
+        try {
+          const v = evaluate(parseExpr(text, `The constant "${name}"`), env);
+          values.set(name, v);
+          return v;
+        } finally {
+          busy.delete(name);
         }
-        break;
-      }
-      case "call": {
-        const args = e.args.map(ev);
-        const f: Record<string, (...a: number[]) => number> = {
-          min: Math.min,
-          max: Math.max,
-          abs: Math.abs,
-          floor: Math.floor,
-          ceil: Math.ceil,
-          round: Math.round,
-          pow: Math.pow,
-          sqrt: Math.sqrt,
-          exp: Math.exp,
-          log: Math.log,
-          ln: Math.log,
-          log10: Math.log10,
-          log2: Math.log2,
-          sin: Math.sin,
-          cos: Math.cos,
-          tan: Math.tan,
-          sign: Math.sign,
-        };
-        if (f[e.name]) return f[e.name](...args);
-        break;
-      }
+      },
+      functions: (functions ??= userFunctions(net)),
+    };
+    let x: number;
+    try {
+      x = num(evaluate(parseExpr(src.trim() === "" ? "0" : src, what), env));
+    } catch (e) {
+      if (e instanceof ExportError) throw e;
+      throw new ExportError(`${what} "${src}" is not a plain number: ${(e as Error).message}.`);
     }
-    throw new ExportError(`${what} "${src}" is not a plain number.`);
+    if (!Number.isFinite(x)) throw new ExportError(`${what} "${src}" is not a finite number.`);
+    return x;
   };
-  const x = ev(parseInlined(net, src.trim() === "" ? "0" : src, what));
-  if (!Number.isFinite(x)) throw new ExportError(`${what} "${src}" is not a finite number.`);
-  return x;
+}
+
+/** Evaluates one numeric expression over the net's constants and functions, or throws. */
+export function evalNumber(net: Net, src: string, what: string): number {
+  return numberEvaluator(net)(src, what);
 }
 
 /** Evaluates to a whole number ≥ 0 (markings, arc weights of discrete formats). */
@@ -327,12 +393,17 @@ interface PrintStyle {
 
 const PREC: Record<string, number> = { or: 1, and: 2, "=": 3, "<>": 3, "<": 3, "<=": 3, ">": 3, ">=": 3, "+": 4, "-": 4, "*": 5, "/": 5, "%": 5, "^": 7, "`": 0, "++": -1 };
 
+/** Expressions of this program as they are, with Snoopy's signs for and, or and not. */
+export const PLAIN: PrintStyle = { and: "&", or: "|", not: "!", eq: "=", ne: "<>" };
+
+const COMPARISONS = new Set(["=", "<>", "<", "<=", ">", ">="]);
+
 /** Prints an expression tree in infix with explicit parentheses where precedence requires them. */
 export function printExpr(e: Expr, style: PrintStyle): string {
   const p = (e: Expr, ctx: number): string => {
     switch (e.k) {
       case "num":
-        return String(e.v);
+        return e.v < 0 && ctx > 6 ? `(${e.v})` : String(e.v);
       case "bool":
         return String(e.v);
       case "id":
@@ -345,9 +416,11 @@ export function printExpr(e: Expr, style: PrintStyle): string {
         return `${e.name}(${e.args.map((x) => p(x, -2)).join(", ")})`;
       }
       case "un": {
-        const inner = p(e.e, 6);
-        const s = e.op === "not" ? `${style.not}${inner}` : `-${inner}`;
-        return ctx > 6 ? `(${s})` : s;
+        // "not" is looser than a comparison, minus tighter than a product. What they apply to is set
+        // off in brackets: the languages disagree about -a^b, and "--a" means something else.
+        const not = e.op === "not";
+        const s = `${not ? style.not : "-"}${p(e.e, 8)}`;
+        return ctx > (not ? 3 : 6) ? `(${s})` : s;
       }
       case "bin": {
         const prec = PREC[e.op] ?? 0;
@@ -360,7 +433,10 @@ export function printExpr(e: Expr, style: PrintStyle): string {
         } else {
           const op =
             e.op === "and" ? style.and : e.op === "or" ? style.or : e.op === "=" ? style.eq : e.op === "<>" ? style.ne : e.op;
-          s = `${p(e.l, prec)} ${op} ${p(e.r, prec + 1)}`;
+          // a < b < c is no comparison in most languages, so both sides of one are set off.
+          const l = p(e.l, COMPARISONS.has(e.op) ? prec + 1 : prec);
+          const r = p(e.r, prec + 1);
+          s = e.op === "`" ? `${l}\`${r}` : `${l} ${op} ${r}`;
         }
         return prec < ctx ? `(${s})` : s;
       }
@@ -378,25 +454,6 @@ export function gridPosition(i: number, columns = 6, step = 120, offset = 80): {
   return { x: offset + (i % columns) * step, y: offset + Math.floor(i / columns) * step };
 }
 
-/**
- * Typed signature for formats with typed colour functions (Snoopy's coloured FunctionList, CANDL).
- * Our functions are untyped: a parameter takes the colour set of a variable of the same name, else
- * int; the result is bool when the body is a comparison or logical expression, else double.
- */
-export function functionSignature(net: Net, f: FunctionDecl): { returnType: string; params: { name: string; type: string }[] } {
-  const vars = new Map(net.declarations.variables.map((v) => [v.name, v.colourSet]));
-  let returnType = "double";
-  try {
-    const e = parse(f.body);
-    const logical = (x: Expr): boolean =>
-      x.k === "bool" || (x.k === "un" && x.op === "not") || (x.k === "bin" && ["and", "or", "=", "<>", "<", "<=", ">", ">="].includes(x.op));
-    if (logical(e)) returnType = "bool";
-  } catch {
-    // Reported elsewhere.
-  }
-  return { returnType, params: f.params.map((name) => ({ name, type: vars.get(name) ?? "int" })) };
-}
-
 /** Parameter names from a parameter list such as "S, K, n" or "int x, double y" (types are dropped). */
 export function splitParams(text: string): string[] {
   return text
@@ -404,4 +461,74 @@ export function splitParams(text: string): string[] {
     .split(",")
     .map((p) => p.trim().split(/\s+/).pop() ?? "")
     .filter((p) => p !== "");
+}
+
+/** The parts of a text between separators that stand outside all brackets and quotes. */
+export function splitTop(text: string, separator: string): string[] {
+  const parts: string[] = [];
+  let depth = 0;
+  let quoted = false;
+  let start = 0;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (c === '"') quoted = !quoted;
+    else if (quoted) continue;
+    else if (c === "(" || c === "[" || c === "{") depth++;
+    else if (c === ")" || c === "]" || c === "}") depth--;
+    else if (depth === 0 && text.startsWith(separator, i)) {
+      parts.push(text.slice(start, i));
+      i += separator.length - 1;
+      start = i + 1;
+    }
+  }
+  parts.push(text.slice(start));
+  return parts;
+}
+
+/** What is inside the brackets if the text is one bracketed expression, else the text. */
+function unwrapped(text: string): string {
+  const s = text.trim();
+  if (!s.startsWith("(") || !s.endsWith(")")) return s;
+  let depth = 0;
+  for (let i = 0; i < s.length - 1; i++) {
+    if (s[i] === "(") depth++;
+    else if (s[i] === ")" && --depth === 0) return s;
+  }
+  return s.slice(1, -1).trim();
+}
+
+/**
+ * Begin, repetition and end of the firing times of a scheduled transition, as Snoopy and ANDL
+ * write them. A single firing time has itself as begin and end, and the repetition 0.
+ */
+export function scheduleParts(rate: string): [string, string, string] {
+  const call = /^FixedTimedFiring_(?:Single|Periodic)\s*(\([\s\S]*\))$/.exec(rate.trim());
+  const parts = splitTop(unwrapped(call ? call[1] : rate), ",").map((x) => x.trim()).filter((x) => x !== "");
+  if (!parts.length) return ["_SimStart", "1", "_SimEnd"];
+  return parts.length === 1 ? [parts[0], "0", parts[0]] : [parts[0], parts[1], parts[2] ?? "_SimEnd"];
+}
+
+const FIRING: Record<string, TransitionKind> = {
+  ImmediateFiring: "immediate",
+  TimedFiring: "deterministic",
+  FixedTimedFiring_Single: "scheduled",
+  FixedTimedFiring_Periodic: "scheduled",
+};
+
+/**
+ * The kind of a transition, and its rate, weight, delay or schedule. A function such as
+ * TimedFiring(d) around the text sets the kind, whatever kind the transition is given.
+ */
+export function firingOf(net: Net, t: Transition): { kind: TransitionKind | undefined; rate: string } {
+  const rate = t.rate?.trim() ?? "";
+  const m = /^(ImmediateFiring|TimedFiring|FixedTimedFiring_Single|FixedTimedFiring_Periodic)\s*(\([\s\S]*\))$/.exec(rate);
+  const inside = m && unwrapped(m[2]);
+  if (m && inside !== m[2]) return { kind: FIRING[m[1]], rate: inside! };
+  return { kind: t.kind ?? defaultTransitionKind(net.netClass), rate };
+}
+
+/** The rate text of a scheduled transition for begin, repetition and end as Snoopy and ANDL give them. */
+export function scheduleText(begin: string, repetition: string, end: string): string {
+  // Snoopy fires once, at the beginning, if the repetition is 0.
+  return Number(repetition.trim() || "0") === 0 ? begin.trim() : [begin, repetition, end].map((x) => x.trim()).join(", ");
 }

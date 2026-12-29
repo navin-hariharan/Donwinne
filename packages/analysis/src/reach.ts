@@ -6,7 +6,7 @@
 import type { Net } from "@pns/core";
 import { invariantsHold } from "./behaviour";
 import { incidenceMatrix } from "./invariants";
-import { checkAbort, toPTNet, type PTNet } from "./ptnet";
+import { checkAbort, matrixProblem, toPTNet, type PTNet } from "./ptnet";
 import { solveLP, type LPRow } from "./rational";
 import { explore, pathTo } from "./statespace";
 import type { ReachabilityCheck } from "./types";
@@ -75,7 +75,7 @@ export function checkReachability(net: Net, target: Record<string, number>, opts
   // The state equation.
   let se: ReachabilityCheck["stateEquation"] = "n/a";
   let firingCount: Record<string, number> | undefined;
-  if (invariantsHold(pt)) {
+  if (invariantsHold(pt) && !matrixProblem(pt)) {
     const C = incidenceMatrix(pt).rows;
     const d = goal.map((v, p) => v - pt.m0[p]);
     const r = stateEquation(C, d, pt.transitions.length, opts.maxBranches ?? 300, opts.signal);

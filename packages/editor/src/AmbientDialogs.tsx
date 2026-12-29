@@ -18,6 +18,7 @@ import {
   crgView,
   forwardCompose,
   gluingPlaces,
+  interleavingGraphAsync,
   isBasicStepNet,
   isCompositeStepNet,
   isForwardCompositeStepNet,
@@ -31,7 +32,6 @@ import {
   isStructurallyBounded,
   oneStepNet,
   placeBounds,
-  reachabilityGraph,
   rootNet,
   unidirectionalStep,
 } from "@pns/apn";
@@ -46,10 +46,11 @@ import {
   relabelStep,
   reopenApn,
   replaySteps,
-  runEquivalence,
   useAmbient,
 } from "./ambient";
-import { exportData, svgToPng } from "./fileOps";
+import { useBackground } from "./background";
+import { exportData, fileNameFor, svgToPng } from "./fileOps";
+import { NumInput } from "./NumInput";
 import { RGNode, layoutRG } from "./RGGraph";
 import { RG_PICTURE_LIMIT, rgCsv, rgDot, rgSvg } from "./rgExport";
 import { WATERMARK_HEIGHT } from "./watermark";
@@ -159,10 +160,10 @@ export function CrgDialog({ Modal, close }: { Modal: ModalType; close: () => voi
     <Modal title="Concurrent reachability graph" onClose={close} wide>
       <div className="rg-head wrap">
         <label>
-          Stop after <input type="number" min={10} max={200000} value={maxStates} onChange={(e) => setMaxStates(Math.max(10, Number(e.target.value) || 10))} style={{ width: 90 }} /> states
+          Stop after <NumInput integer min={10} max={200000} value={maxStates} onChange={setMaxStates} style={{ width: 90 }} /> states
         </label>
         <label>
-          and <input type="number" min={10} max={2000000} value={maxEdges} onChange={(e) => setMaxEdges(Math.max(10, Number(e.target.value) || 10))} style={{ width: 100 }} /> edges
+          and <NumInput integer min={10} max={2000000} value={maxEdges} onChange={setMaxEdges} style={{ width: 100 }} /> edges
         </label>
         <label className="check inline">
           <input type="checkbox" checked={maximalOnly} onChange={(e) => setMaximalOnly(e.target.checked)} /> Maximal steps only
@@ -256,15 +257,17 @@ export function CrgDialog({ Modal, close }: { Modal: ModalType; close: () => voi
 
 /** Save the CRG as a picture, a GraphViz file or a table, like the reachability graph of other nets. */
 function CrgExport({ view, name }: { view: CrgView; name: string }) {
-  const nodes: RGNode[] = view.states.map((st) => ({ name: st.label, text: st.pairs.join(" "), dead: st.dead }));
-  const edges = view.edges.map((e) => ({ from: e.from, to: e.to, label: e.label }));
-  const big = nodes.length > RG_PICTURE_LIMIT;
-  const base = `${name || "apn"}-crg`;
+  const big = view.states.length > RG_PICTURE_LIMIT;
   const save = async (kind: "svg" | "png" | "dot" | "csv") => {
+    const base = fileNameFor(name, "-crg", "apn");
     try {
+      const nodes: RGNode[] = view.states.map((st) => ({ name: st.label, text: st.pairs.join(" "), dead: st.dead }));
+      const { edges } = view;
       if (kind === "dot") return await exportData(`${base}.dot`, rgDot(nodes, edges, name ? `${name} CRG` : "CRG"), "text/vnd.graphviz", [{ name: "GraphViz DOT", extensions: ["dot", "gv"] }]);
       if (kind === "csv") {
-        const states = view.states.map((st) => ({ name: st.label, tokens: [st.pairs.join(" ")], dead: st.dead, next: view.edges.filter((e) => e.from === st.id).map((e) => `${e.label}->M${e.to}`) }));
+        const next = new Map<number, string[]>(view.states.map((st) => [st.id, []]));
+        for (const e of edges) next.get(e.from)!.push(`${e.label}->M${e.to}`);
+        const states = view.states.map((st) => ({ name: st.label, tokens: [st.pairs.join(" ")], dead: st.dead, next: next.get(st.id)! }));
         return await exportData(`${base}.csv`, rgCsv(["structured places"], states), "text/csv", [{ name: "CSV table", extensions: ["csv"] }]);
       }
       const laid = await layoutRG(nodes, edges);
@@ -309,25 +312,14 @@ function EquivalencePanel({ autoRun }: { autoRun?: boolean }) {
   const construction = useAmbient((s) => s.construction);
   const [limit, setLimit] = useState(1000);
   const [result, setResult] = useState<{ r: EquivalenceResult; net: Net } | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { ask, work, stop, busy, error } = useBackground();
   const pair = equivalencePair(net);
-  const run = () => {
-    setBusy(true);
-    setError(null);
-    // Paint "Checking…" before the (synchronous) check starts.
-    setTimeout(() => {
-      const n = useStore.getState().net;
-      try {
-        setResult({ r: runEquivalence(n, limit), net: n });
-      } catch (e) {
-        setError((e as Error).message);
-      }
-      setBusy(false);
-    }, 40);
-  };
+  const run = () =>
+    work(async () => {
+      if (typeof pair !== "string") setResult({ r: await ask("equivalence", { ...pair, maxStates: limit }), net });
+    });
   useEffect(() => {
-    if (autoRun && typeof pair !== "string") run();
+    if (autoRun) void run();
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
   if (typeof pair === "string") return <p className="muted">{pair}</p>;
   const r = result?.r;
@@ -338,11 +330,17 @@ function EquivalencePanel({ autoRun }: { autoRun?: boolean }) {
     <div className="equivalence" data-testid="equivalence">
       <div className="rg-head wrap">
         <label>
-          Explore up to <input type="number" min={50} max={200000} value={limit} onChange={(e) => setLimit(Math.max(50, Number(e.target.value) || 50))} style={{ width: 90 }} /> state pairs
+          Explore up to <NumInput integer min={50} max={200000} value={limit} onChange={setLimit} style={{ width: 90 }} /> state pairs
         </label>
-        <button className="small primary" onClick={run} disabled={busy} data-testid="check-equivalence">
-          {busy ? "Checking…" : result ? "Check again" : "Check equivalence"}
-        </button>
+        {busy ? (
+          <button className="small" onClick={stop}>
+            Stop
+          </button>
+        ) : (
+          <button className="small primary" onClick={() => void run()} data-testid="check-equivalence">
+            {result ? "Check again" : "Check equivalence"}
+          </button>
+        )}
       </div>
       <p className="muted small">
         Compares the concurrent reachability graphs of {pair.tapn ? `the APN “${apnNet.name}” and this T-APN` : "this APN and its T-APN φ(N)"} step by step (Def. 22, Theorem 1).
@@ -587,14 +585,10 @@ export function ApnPropsDialog({ Modal, close }: { Modal: ModalType; close: () =
     setProgress(0);
     const n = useStore.getState().net;
     try {
-      let g: StateGraph;
-      if (semantics === "step") {
-        const crg = await concurrentReachabilityGraphAsync(n, { maxStates: limit, maxEdges: limit * 40, maxStepsPerState: 2000, signal: ac.signal, yieldEvery: 40, onProgress: (s) => setProgress(s) });
-        g = toStateGraph(crg);
-      } else {
-        await new Promise((r) => setTimeout(r, 30));
-        g = reachabilityGraph(n, { semantics: "interleaving", limit });
-      }
+      const g =
+        semantics === "step"
+          ? toStateGraph(await concurrentReachabilityGraphAsync(n, { maxStates: limit, maxEdges: limit * 40, maxStepsPerState: 2000, signal: ac.signal, yieldEvery: 40, onProgress: setProgress }))
+          : await interleavingGraphAsync(n, { limit, signal: ac.signal, onProgress: setProgress });
       if (abort.current === ac) setGraph({ g, net: n, semantics });
     } catch (e) {
       setError((e as Error).message);
@@ -680,8 +674,7 @@ export function ApnPropsDialog({ Modal, close }: { Modal: ModalType; close: () =
               disabled={useStore.getState().mode !== "edit"}
               onClick={() => {
                 const set = new Set(gluing);
-                edit((n) => ({ ...n, places: n.places.map((p) => (set.has(p.id) ? { ...p, gluing: true } : p)) }));
-                toast(`Marked ${set.size} gluing place${set.size === 1 ? "" : "s"}`);
+                if (edit((n) => ({ ...n, places: n.places.map((p) => (set.has(p.id) ? { ...p, gluing: true } : p)) }))) toast(`Marked ${set.size} gluing place${set.size === 1 ? "" : "s"}`);
               }}
             >
               Mark them as gluing places
@@ -699,10 +692,10 @@ export function ApnPropsDialog({ Modal, close }: { Modal: ModalType; close: () =
           </select>
         </label>
         <label>
-          up to <input type="number" min={10} max={200000} value={limit} onChange={(e) => setLimit(Math.max(10, Number(e.target.value) || 10))} style={{ width: 90 }} /> states
+          up to <NumInput integer min={10} max={200000} value={limit} onChange={setLimit} style={{ width: 90 }} /> states
         </label>
         <label>
-          k = <input type="number" min={1} max={1000} value={k} onChange={(e) => setK(Math.max(1, Number(e.target.value) || 1))} style={{ width: 60 }} />
+          k = <NumInput integer min={1} max={1000} value={k} onChange={setK} style={{ width: 60 }} />
         </label>
         {busy ? (
           <button className="small" onClick={() => abort.current?.abort()}>
@@ -953,7 +946,7 @@ export function BlocksDialog({ Modal, close }: { Modal: ModalType; close: () => 
             </label>
             <label className="field">
               <span className="field-label">Capacity per colour</span>
-              <input type="number" min={1} max={99} value={capacity} onChange={(e) => setCapacity(Math.max(1, Number(e.target.value) || 1))} />
+              <NumInput integer min={1} max={99} value={capacity} onChange={setCapacity} />
             </label>
             {kind === "root" ? (
               <NameField label="Place p" value={names.place} onChange={(v) => setNames({ ...names, place: v })} hint={`Its control place is ctrl_${names.place}`} />
@@ -1066,7 +1059,7 @@ export function ComposeDialog({ Modal, close }: { Modal: ModalType; close: () =>
     if ("error" in stepNet || !check.ok) return;
     try {
       const out = op === "forward" ? forwardCompose(net, g, stepNet, { name: net.name }) : backwardCompose(net, g, g2, stepNet, { name: net.name });
-      edit(() => ({ ...out, comment: net.comment }));
+      if (!edit(() => ({ ...out, comment: net.comment }))) return;
       useStore.setState({ selection: [] });
       close();
       requestFit();

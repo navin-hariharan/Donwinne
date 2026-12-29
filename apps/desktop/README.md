@@ -2,10 +2,11 @@
 
 Electron wrapper around the web app (`apps/web`). The renderer is the Vite build in
 `apps/web/dist`. The shell adds native file dialogs, an application menu, an unsaved-changes
-prompt when you close the window, and `.pns.json` file association, all exposed to the editor
+prompt when you close the window, and files that are opened from outside, all exposed to the editor
 through `window.pnsDesktop` (see `packages/editor/src/platform.ts`).
 
 - `src/main.ts`: main process (window, menu, dialogs, IPC, opening files from the OS)
+- `src/files.ts`: reading, writing and recognising files; `src/updater.ts`: updates; `src/edition.ts`: the edition
 - `src/preload.ts`: sandboxed preload that exposes `window.pnsDesktop` with `contextBridge`
 - `scripts/build.mjs`: esbuild bundles both into `build/main.cjs` and `build/preload.cjs`
 
@@ -56,9 +57,8 @@ Where to build each OS's installers:
   installed. Use `CSC_LINK`/`CSC_KEY_PASSWORD` for code signing.
 
 On GitHub, the **Desktop release** workflow (`.github/workflows/desktop-release.yml`) does all three
-on every push and attaches the installers to a new release: the next patch version on `main`
-(`v0.4.4`, `v0.4.5`, …) and a pre-release such as `v0.4.5-my-branch.57` on other branches. The version
-is worked out from the existing tags (`scripts/release-version.mjs`, described in the main README)
+on every push to `main` and attaches the installers to a new release with the next patch version
+(`v0.4.4`, `v0.4.5`, …). The version is worked out from the existing tags (`scripts/release-version.mjs`, described in the main README)
 and written into the package files for the build only. Signing secrets are optional; without them
 the installers are unsigned.
 

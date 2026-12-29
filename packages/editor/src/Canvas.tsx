@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
-import { FTNodeType, Point, disabledReasons, enabledBindings, initialMarking, isFaultTree, isPlace, showTokens } from "@pns/core";
+import { FTNodeType, Point, disabledReasons, enabledBindings, hasInscription, initialMarking, isFaultTree, isPlace, showTokens } from "@pns/core";
 import { CSS_PALETTE, NetDrawing, useLayoutStableNet } from "./NetDrawing";
 import { GRID, PLACE_R, arcPath, boundaryPoint, cullBox, distToSegment, edgePan, ftSize, labelCutoff, netBounds, pageView, shapeOf, snap, transSize } from "./geometry";
 import {
@@ -71,11 +71,12 @@ type Drag =
 /** MIME type used when dragging a tool from the palette onto the canvas. */
 export const TOOL_MIME = "application/x-pns-tool";
 
+/** Add what the tool stands for, if this kind of model has it: only fault trees have events and gates, and nothing else but notes. */
 export function placeTool(tool: Tool, p: Point): string | null {
+  if (tool === "note") return addNote(p.x, p.y);
+  if (isFaultTree(useStore.getState().net.netClass)) return tool.startsWith("ft:") ? addFTNode(tool.slice(3) as FTNodeType, p.x, p.y) : null;
   if (tool === "place") return addPlace(p.x, p.y);
   if (tool === "transition") return addTransition(p.x, p.y);
-  if (tool === "note") return addNote(p.x, p.y);
-  if (tool.startsWith("ft:")) return addFTNode(tool.slice(3) as FTNodeType, p.x, p.y);
   return null;
 }
 
@@ -212,14 +213,34 @@ export function Canvas() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [fitRequest]);
 
+  /** How far down the bar of the token game reaches into the canvas. A canvas too low to spare that much ignores it. */
+  function barBottom() {
+    const r = svgRef.current?.getBoundingClientRect();
+    const bar = svgRef.current?.parentElement?.querySelector(".sim-bar")?.getBoundingClientRect();
+    return r && bar && bar.bottom - r.top < r.height / 2 ? bar.bottom - r.top : 0;
+  }
+
+  /** Is the whole drawing in view on a canvas of this size, below `top`? */
+  function allVisible(w: number, h: number, top = 0) {
+    const s = useStore.getState();
+    const b = netBounds(pageView(s.net, s.page).net, 0);
+    const v = s.view;
+    if (!b.w && !b.h) return true;
+    const x0 = b.x * v.zoom + v.x;
+    const y0 = b.y * v.zoom + v.y;
+    return x0 >= -1 && y0 >= top - 1 && x0 + b.w * v.zoom <= w + 1 && y0 + b.h * v.zoom <= h + 1;
+  }
+
   function fit() {
     const el = svgRef.current;
     if (!el) return;
     const r = el.getBoundingClientRect();
+    const top = barBottom();
+    const h = r.height - top;
     const s = useStore.getState();
     const b = netBounds(pageView(s.net, s.page).net);
-    const zoom = Math.min(1.6, Math.max(0.1, Math.min(r.width / b.w, r.height / b.h)));
-    useStore.setState({ view: { zoom, x: (r.width - b.w * zoom) / 2 - b.x * zoom, y: (r.height - b.h * zoom) / 2 - b.y * zoom } });
+    const zoom = Math.min(1.6, Math.max(0.1, Math.min(r.width / b.w, h / b.h)));
+    useStore.setState({ view: { zoom, x: (r.width - b.w * zoom) / 2 - b.x * zoom, y: top + (h - b.h * zoom) / 2 - b.y * zoom } });
     // A jump into another page waits for this fit, then shows its target.
     const then = afterFit;
     afterFit = null;
@@ -233,15 +254,6 @@ export function Canvas() {
     if (!el) return;
     let prev = el.getBoundingClientRect();
     setSize({ w: prev.width, h: prev.height });
-    const allVisible = (w: number, h: number) => {
-      const s = useStore.getState();
-      const b = netBounds(pageView(s.net, s.page).net, 0);
-      const v = s.view;
-      if (!b.w && !b.h) return true;
-      const x0 = b.x * v.zoom + v.x;
-      const y0 = b.y * v.zoom + v.y;
-      return x0 >= -1 && y0 >= -1 && x0 + b.w * v.zoom <= w + 1 && y0 + b.h * v.zoom <= h + 1;
-    };
     const ro = new ResizeObserver(() => {
       const r = el.getBoundingClientRect();
       const shrank = r.height < prev.height - 4 || r.width < prev.width - 4;
@@ -256,6 +268,13 @@ export function Canvas() {
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // The same goes for the bar of the token game: it must not cover a transition that is there to be clicked.
+  useEffect(() => {
+    const r = svgRef.current?.getBoundingClientRect();
+    if (mode === "simulate" && r && allVisible(r.width, r.height) && !allVisible(r.width, r.height, barBottom())) fit();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mode]);
 
   useEffect(() => {
     const down = (e: KeyboardEvent) => {
@@ -575,7 +594,7 @@ export function Canvas() {
       }
       const movable = sel.filter((id) => shapeOf(vnet, id) || vnet.notes?.some((n) => n.id === id));
       if (h.kind !== "arc" && h.kind !== "ftedge" && movable.includes(h.id)) {
-        drag.current = { kind: "move", ids: movable, last: p, key: `move-${Date.now()}`, moved: false, startScreen: { x: e.clientX, y: e.clientY }, slop: touch ? 8 : 0 };
+        drag.current = { kind: "move", ids: movable, last: p, key: `move-${Date.now()}`, moved: false, startScreen: { x: e.clientX, y: e.clientY }, slop: touch ? 8 : 3 };
         el.setPointerCapture(e.pointerId);
       }
       return;
@@ -671,7 +690,7 @@ export function Canvas() {
     } else if (d.kind === "move") {
       const dx = p.x - d.last.x;
       const dy = p.y - d.last.y;
-      if (!d.moved && (Math.hypot(dx, dy) < 2 || Math.hypot(e.clientX - d.startScreen.x, e.clientY - d.startScreen.y) < d.slop)) return;
+      if (!d.moved && Math.hypot(e.clientX - d.startScreen.x, e.clientY - d.startScreen.y) < d.slop) return;
       d.moved = true;
       moveSelection(d.ids, dx, dy, d.key);
       d.last = p;
@@ -887,8 +906,8 @@ export function Canvas() {
     }
     // A segment's midpoint handle sits on its arc: double-clicking it edits the arc, as anywhere else on the line.
     if (h.kind === "arc" || h.kind === "segment") {
-      if (net.netClass === "freestyle") return;
-      useStore.setState({ selection: [h.id], inlineEdit: { id: h.id, field: "inscription" } });
+      const a = net.arcs.find((x) => x.id === h.id);
+      if (a && hasInscription(a.kind, net.netClass)) useStore.setState({ selection: [h.id], inlineEdit: { id: h.id, field: "inscription" } });
       return;
     }
     if (h.kind === "note") {
@@ -1366,7 +1385,7 @@ function HoverTip({ id }: { id: string }) {
     if (!s || !d) return null;
     at = { x: (s.x + d.x) / 2, y: (s.y + d.y) / 2 + 12 };
     lines.push(`${a.kind === "normal" ? "Arc" : `${a.kind[0].toUpperCase()}${a.kind.slice(1)} arc`} ${s.name} → ${d.name}`);
-    if (a.inscription) lines.push(`Inscription: ${a.inscription}`);
+    if (a.inscription && hasInscription(a.kind, net.netClass)) lines.push(`Inscription: ${a.inscription}`);
   }
   if (!at || !lines.length) return null;
   return (

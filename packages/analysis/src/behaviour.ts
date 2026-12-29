@@ -1,6 +1,7 @@
 // Behavioural properties from the reachability graph, with Karp–Miller coverability and
 // structural theorems as fallbacks when the state space is too large.
 
+import { extent } from "@pns/core";
 import { checkAbort, type PTNet } from "./ptnet";
 import { Firer, coverabilityApplies, explore, karpMiller, pathTo, terminalComponents, type StateSpace } from "./statespace";
 import type { BehaviourResult, InvariantResults, NodeRef, PlaceBound, SiphonTrapResult, Status, StructuralProperties } from "./types";
@@ -153,7 +154,7 @@ export function analyseBehaviour(
     if (bounded === "unknown") boundedNote = `Unknown: ${tooBig}${coverabilityApplies(pt) ? " and the coverability graph is too large as well" : " and coverability does not apply to inhibitor, reset, equal, capacity or marking-dependent arcs"}.`;
   }
   const finiteBounds = placeBounds.map((b) => b.max);
-  const k = bounded === "yes" && finiteBounds.length ? Math.max(...(finiteBounds as number[])) : bounded === "yes" ? 0 : null;
+  const k = bounded === "yes" && finiteBounds.length ? extent(finiteBounds as number[])[1] : bounded === "yes" ? 0 : null;
 
   // ---- Safeness
   let safe: Status;

@@ -8,6 +8,8 @@
 import { describe, expect, it } from "vitest";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
+import { runInNewContext } from "node:vm";
+import { commandOf } from "../../packages/editor/src/shortcuts";
 
 const ROOT = path.resolve(__dirname, "../..");
 const read = (p: string) => readFileSync(path.join(ROOT, p), "utf8");
@@ -98,6 +100,71 @@ describe("PWA: service worker", () => {
     expect(sw).toMatch(/url\.origin !== self\.location\.origin/);
   });
 
+  /** The service worker at https://nets.example/app/, with the files of the build saved and a server that can go away. */
+  async function installed(files: string[]) {
+    const scope = "https://nets.example/app/";
+    const stores = new Map<string, Map<string, Response>>();
+    const open = (name: string) => {
+      const store = stores.get(name) ?? new Map<string, Response>();
+      stores.set(name, store);
+      const key = (r: string | { url: string }) => (typeof r === "string" ? r : r.url);
+      return {
+        addAll: async (urls: string[]) => urls.forEach((u) => store.set(u, new Response(`saved ${u.slice(scope.length)}`))),
+        put: async (r: string | { url: string }, response: Response) => void store.set(key(r), response),
+        match: async (r: string | { url: string }) => store.get(key(r))?.clone(),
+      };
+    };
+    const caches = {
+      open: async (name: string) => open(name),
+      keys: async () => [...stores.keys()],
+      delete: async (name: string) => stores.delete(name),
+      match: async (r: string | { url: string }) => {
+        for (const name of stores.keys()) {
+          const found = await open(name).match(r);
+          if (found) return found;
+        }
+        return undefined;
+      },
+    };
+    const listeners: Record<string, (event: unknown) => void> = {};
+    const server = { online: true };
+    const fetch = async (r: { url: string }) => {
+      if (!server.online) throw new TypeError("Failed to fetch");
+      return Object.defineProperty(new Response(`new ${r.url.slice(scope.length)}`), "type", { value: "basic" });
+    };
+    const self = { registration: { scope }, location: new URL(`${scope}sw.js`), clients: { claim: async () => undefined }, addEventListener: (type: string, f: (event: unknown) => void) => (listeners[type] = f) };
+    runInNewContext(sw.replace("/*__SW_PRECACHE__*/ []", JSON.stringify(files)), { self, caches, fetch, URL, Response, AbortController, setTimeout, clearTimeout });
+    const waited: Promise<unknown>[] = [];
+    listeners.install({ waitUntil: (p: Promise<unknown>) => waited.push(p) });
+    listeners.activate({ waitUntil: (p: Promise<unknown>) => waited.push(p) });
+    await Promise.all(waited);
+    const get = async (file: string, mode: string) => {
+      let answer: Promise<Response> | undefined;
+      listeners.fetch({ request: { method: "GET", mode, url: scope + file }, respondWith: (r: Promise<Response>) => (answer = r) });
+      return (await answer!).text();
+    };
+    return { server, open: (file: string) => get(file, "navigate"), load: (file: string) => get(file, "no-cors") };
+  }
+
+  it("opens the app offline, whatever was opened before", async () => {
+    const app = await installed(["index.html", "assets/index-1.js", "icons/icon-192.png"]);
+    // Online: a picture in a tab of its own, and the page of a newer version, whose scripts are not saved yet.
+    expect(await app.open("icons/icon-192.png")).toBe("new icons/icon-192.png");
+    expect(await app.open("")).toBe("new ");
+    app.server.online = false;
+    expect(await app.open("")).toBe("saved index.html");
+    expect(await app.open("some/route")).toBe("saved index.html");
+    expect(await app.open("icons/icon-192.png")).toBe("saved icons/icon-192.png");
+    expect(await app.load("assets/index-1.js")).toBe("saved assets/index-1.js");
+  });
+
+  it("keeps the files that are loaded later, too", async () => {
+    const app = await installed(["index.html"]);
+    expect(await app.load("assets/drawing.gif")).toBe("new assets/drawing.gif");
+    app.server.online = false;
+    expect(await app.load("assets/drawing.gif")).toBe("new assets/drawing.gif");
+  });
+
   it("is registered relative to the page, only over http(s), and never in the desktop app", () => {
     expect(register).toContain('register("./sw.js")');
     expect(register).toMatch(/https\?:/);
@@ -154,7 +221,7 @@ describe("desktop app: packaging", () => {
   it("packs the bundled main and preload scripts and the web build", () => {
     expect(desk.main).toBe("build/main.cjs");
     expect(build.files).toContain("build/**");
-    expect(build.extraResources).toEqual([{ from: "web", to: "web", filter: ["**/*"] }]);
+    expect(build.extraResources).toEqual([{ from: "web", to: "web", filter: ["**/*", "!**/*.map"] }]);
     const script = read("apps/desktop/scripts/build.mjs");
     expect(script).toContain('outfile: path.join(root, "build/main.cjs")');
     expect(script).toContain('outfile: path.join(root, "build/preload.cjs")');
@@ -232,6 +299,14 @@ describe("desktop app: security and IPC", () => {
     expect(new Set(Object.values(channels)).size).toBe(Object.keys(channels).length);
   });
 
+  it("does in the page what the menu shows for a key", () => {
+    // The page gets a key first, so the menu's own handling of it is never reached.
+    const items = [...main.matchAll(/item\("[^"]*", "([^"]+)", "CmdOrCtrl\+(Shift\+)?(.)"\)/g)];
+    expect(items.length).toBeGreaterThan(12);
+    for (const [, command, shift, key] of items) expect(commandOf(key.toLowerCase(), !!shift), key).toBe(command);
+    expect(read("packages/editor/src/App.tsx")).toContain("commandOf(k, e.shiftKey)");
+  });
+
   it("exposes the bridge through contextBridge only", () => {
     expect(preload).toMatch(/contextBridge\.exposeInMainWorld\("pnsDesktop"/);
     expect(preload).not.toMatch(/window\.\w+\s*=|globalThis\.\w+\s*=/);
@@ -269,6 +344,42 @@ describe("release workflow", () => {
     expect(wf).toContain("prerelease: ${{ needs.version.outputs.prerelease == 'true' }}");
     // A failed run gives its version back.
     expect(wf).toMatch(/if: always\(\) && needs\.version\.result == 'success' && needs\.release\.result != 'success'/);
+  });
+});
+
+describe("release workflow: what it trusts", () => {
+  const wf = read(".github/workflows/desktop-release.yml");
+
+  it("runs other people's actions at a fixed commit, not at a tag that can be moved", () => {
+    const uses = [...wf.matchAll(/uses: (\S+)(.*)/g)];
+    expect(uses.length).toBeGreaterThan(5);
+    for (const [, action, version] of uses) {
+      expect(action, action).toMatch(/^[\w.-]+\/[\w.-]+@[0-9a-f]{40}$/);
+      expect(version, action).toMatch(/^ # v\d+\.\d+\.\d+$/);
+    }
+  });
+
+  it("gives each signing secret only to the build that uses it", () => {
+    const secrets = [...wf.matchAll(/.*secrets\.(\w+).*/g)].map((m) => m[0]);
+    expect(secrets.length).toBeGreaterThanOrEqual(5);
+    for (const line of secrets) expect(line).toContain("matrix.name == 'macOS' && secrets.");
+  });
+
+  it("ends a job that hangs", () => {
+    const jobs = wf.match(/^    runs-on: /gm)!;
+    expect(wf.match(/^    timeout-minutes: \d+$/gm)).toHaveLength(jobs.length);
+  });
+});
+
+describe("libraries", () => {
+  it("waits a week before a new version of a package is used, and keeps the patched versions", () => {
+    const workspace = read("pnpm-workspace.yaml");
+    expect(Number(/^minimumReleaseAge: (\d+)$/m.exec(workspace)![1])).toBeGreaterThanOrEqual(7 * 24 * 60);
+    const lock = read("pnpm-lock.yaml");
+    const versions = (name: string) => [...lock.matchAll(new RegExp(`^  '?${name}@(\\d+)\\.(\\d+)\\.(\\d+)'?:$`, "gm"))].map((m) => m.slice(1).map(Number));
+    const atLeast = (v: number[], w: number[]) => (v[0] - w[0] || v[1] - w[1] || v[2] - w[2]) >= 0;
+    for (const v of versions("tar")) expect(atLeast(v, [8, 0, 2]), `tar ${v}`).toBe(true);
+    for (const v of versions("cross-spawn")) expect(atLeast(v, [7, 1, 1]), `cross-spawn ${v}`).toBe(true);
   });
 });
 

@@ -230,49 +230,66 @@ export function findPaths(ts: TransitionSystem, query: PathQuery): PathResult {
   let budget = 2_000_000;
   let truncated = false;
   const onPath = new Set<number>();
-  const pathStates: number[] = [0];
+  const pathStates: number[] = [];
   const pathEdges: number[] = [];
-  const dfs = (s: number, m: number, depth: number, L: number): boolean => {
-    if (--budget < 0) {
-      truncated = true;
-      return true;
-    }
-    if ((budget & 4095) === 0) checkAbort(query.signal);
-    if (goal[s] && m === full) {
-      if (depth === L) {
-        out.push(firingPath(ts, pathStates.slice(), pathEdges.slice()));
-        if (out.length >= limit) {
+  /** Collect the paths of exactly L firings, depth first; true when a limit stops the whole search. */
+  const search = (L: number): boolean => {
+    // A loop with its own stack, because paths can be thousands of firings long. Per level: the
+    // requirements met, and the next edge to try (-1 on arrival).
+    const met = [start];
+    const nextEdge = [-1];
+    pathStates.splice(0, pathStates.length, 0);
+    pathEdges.length = 0;
+    onPath.clear();
+    onPath.add(key(0, start));
+    while (met.length) {
+      const depth = met.length - 1;
+      const s = pathStates[depth];
+      const m = met[depth];
+      const end = ts.edgeStart[s + 1];
+      if (nextEdge[depth] < 0) {
+        if (--budget < 0) {
           truncated = true;
           return true;
         }
+        if ((budget & 4095) === 0) checkAbort(query.signal);
+        const arrived = goal[s] === 1 && m === full;
+        if (arrived && depth === L) {
+          out.push(firingPath(ts, pathStates.slice(), pathEdges.slice()));
+          if (out.length >= limit) {
+            truncated = true;
+            return true;
+          }
+        }
+        nextEdge[depth] = arrived || depth >= L ? end : ts.edgeStart[s];
       }
-      return false;
-    }
-    if (depth >= L) return false;
-    for (let e = ts.edgeStart[s]; e < ts.edgeStart[s + 1]; e++) {
-      const l = ts.edgeLabel[e];
-      if (!labelOk[l]) continue;
-      const w = ts.edgeTo[e];
-      if (dist[w] < 0 || depth + 1 + dist[w] > L) continue;
-      const m2 = m | labelBits[l];
-      const k2 = key(w, m2);
-      if (onPath.has(k2)) continue;
-      onPath.add(k2);
-      pathStates.push(w);
-      pathEdges.push(e);
-      const stop = dfs(w, m2, depth + 1, L);
-      pathStates.pop();
-      pathEdges.pop();
-      onPath.delete(k2);
-      if (stop) return true;
+      let e = nextEdge[depth];
+      let to = 0;
+      for (; e < end; e++) {
+        const l = ts.edgeLabel[e];
+        const w = ts.edgeTo[e];
+        if (!labelOk[l] || dist[w] < 0 || depth + 1 + dist[w] > L) continue;
+        to = key(w, m | labelBits[l]);
+        if (!onPath.has(to)) break;
+      }
+      if (e < end) {
+        nextEdge[depth] = e + 1;
+        onPath.add(to);
+        pathStates.push(ts.edgeTo[e]);
+        pathEdges.push(e);
+        met.push(to % W);
+        nextEdge.push(-1);
+      } else {
+        onPath.delete(key(s, m));
+        pathStates.pop();
+        pathEdges.pop();
+        met.pop();
+        nextEdge.pop();
+      }
     }
     return false;
   };
-  for (let L = shortest.length; L <= maxLength; L++) {
-    onPath.clear();
-    onPath.add(key(0, start));
-    if (dfs(0, start, 0, L)) break;
-  }
+  for (let L = shortest.length; L <= maxLength; L++) if (search(L)) break;
   if (!truncated && maxLength >= shortest.length) notes.push(`Paths longer than ${maxLength} firings were not searched.`);
   return { found: true, paths: out, shortestLength: shortest.length, truncated, conclusive: conclusive && ts.complete, notes };
 }

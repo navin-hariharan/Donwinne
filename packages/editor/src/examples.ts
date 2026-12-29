@@ -15,7 +15,6 @@ function built(title: string, make: () => Net, comment: string, netClass: NetCla
   };
 }
 
-/** Small nets offered under File > Examples. */
 /** An example net. `netClass` names the class of a net that is built on first use. */
 export interface Example {
   title: string;
@@ -27,6 +26,7 @@ export function exampleClass(ex: Example): NetClass {
   return ex.netClass ?? ex.net.netClass;
 }
 
+/** Small nets offered under File > Examples. */
 export const EXAMPLES: Example[] = [
   {
     title: "Producer and consumer (place/transition)",

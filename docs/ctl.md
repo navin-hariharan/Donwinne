@@ -72,8 +72,8 @@ Common patterns:
 | `p == 2`, `p = 2` | Comparison of token counts. Operators: `==` `=` `!=` `<>` `<` `<=` `>` `>=` |
 | `p >= q` | Two places can be compared |
 | `p[c]` | The tokens of colour *c* on place *p* (no space before `[`). Write the colour as in the place's colour set, tuples as `p[1,a]` |
-| `sum(p, q, r) >= 2` | The total of several places |
-| `"my place" > 0` | A name with spaces, or a name that is a keyword, in double quotes |
+| `sum(p, q, r) >= 2` | The total of several places. Only places go inside the brackets; numbers belong on the other side of the comparison |
+| `"my place" > 0` | A name with spaces, or a name that is a keyword, in double quotes. A quotation mark or a backslash in the name is written `\"` or `\\`, and a colour follows the quotes: `"my place"[a]` |
 | `true`, `false` (also `TRUE`, `FALSE`) | Constants |
 | `deadlock` | No transition (or step) can fire |
 | `fireable(t)`, `enabled(t)` | Transition *t* can fire. For a coloured transition, any binding; a single binding is written `fireable(t<x=a>)` |
@@ -124,7 +124,9 @@ fireable(access_granted<x=2>)
 
 The formula box checks as you type. A good formula shows **✓ Well formed**. Otherwise the box shows the error with
 its line and column, what was expected there, and for an unknown name **Did you mean** with close matches (click one
-to use it). The **Syntax** block under the box is a short reminder of this section.
+to use it). Under a formula with `+` the box recalls that it means "or", because `AG(p + q = 1)` reads like a sum and
+is a well-formed formula all the same; `sum(p, q)` adds up tokens. The **Syntax** block under the box is a short
+reminder of this section.
 
 ## Settings: semantics, limits and dead markings
 
@@ -148,7 +150,8 @@ for other nets. Step semantics also stop at 40 edges per state on average and 20
 
 The state space is built when you first check something, then reused for every formula and path query until you
 change the model, the semantics or the limit. The status line says "State space: N states, complete" or "cut off at
-the limit (verdicts that depend on the rest are unknown)". **Stop** cancels a long build.
+the limit (verdicts that depend on the rest are unknown)". Building and checking run in the background, so the app
+stays usable, and **Stop** ends them at once.
 
 ### Unknown verdicts
 
@@ -180,6 +183,9 @@ The **Formulas** tab:
    **Check all** checks every saved formula on the same state space. A formula from a template carries its expected
    result, and the Expected column says "as expected" or, in red, "expected true" or "expected false". **Clear**
    empties the list; the cross removes one formula. Click a row to load it back into the box.
+
+When you change the model, the semantics, the state limit or the reading of dead markings, all results are cleared:
+a verdict on the screen always belongs to the model and the settings on the screen.
 
 ## Witnesses and counterexamples
 

@@ -19,7 +19,7 @@
   "devDependencies": {
     "@types/node": "^22.20.5",
     "dmg-builder": "^26.18.0",
-    "electron": "^44.11.3",
+    "electron": "^44.13.3",
     "electron-builder": "^26.18.0",
     "electron-builder-squirrel-windows": "^26.18.0",
     "electron-updater": "^6.8.11",
@@ -43,7 +43,8 @@
         "from": "web",
         "to": "web",
         "filter": [
-          "**/*"
+          "**/*",
+          "!**/*.map"
         ]
       }
     ],

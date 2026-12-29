@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { create } from "zustand";
-import { Net, isAmbient } from "@pns/core";
+import { CompiledNet, Net, isAmbient } from "@pns/core";
 import {
   AdviceComparison,
   CtlError,
@@ -14,16 +14,14 @@ import {
   TemplateArgs,
   TemplateField,
   TemplateValue,
-  TransitionSystem,
-  checkCtl,
-  compareAdvicePaths,
   ctlProblems,
-  faultTolerance,
-  findPaths,
   instantiateTemplate,
 } from "@pns/analysis";
-import { useStore } from "./store";
-import { CtlSemantics, SEMANTICS_LABEL, buildSystem, placeChoices, replayTrace, semanticsFor, transitionChoices, vocabularyOf } from "./ctl";
+import { compiled, useStore } from "./store";
+import { SEMANTICS_LABEL, placeChoices, replayTrace, semanticsFor, transitionChoices, vocabularyOf } from "./ctl";
+import type { CtlSemantics, SpaceSize } from "./jobs";
+import { useBackground } from "./background";
+import { NumInput } from "./NumInput";
 import type { ModalType } from "./AmbientDialogs";
 
 interface SavedFormula {
@@ -36,13 +34,33 @@ interface SavedFormula {
   error?: string;
 }
 
+type Deadlocks = "stutter" | "maximal";
+
+interface CtlState {
+  text: string;
+  label: string;
+  expected?: boolean;
+  list: SavedFormula[];
+  last: SavedFormula | null;
+  tab: Tab;
+  semantics?: CtlSemantics;
+  limit?: number;
+  deadlocks: Deadlocks;
+  /** The net and the settings that the results in `list` and `last` belong to. */
+  basis: { cn: CompiledNet; settings: string } | null;
+  templateId: string;
+  args: TemplateArgs;
+}
+
 /** Formulas and settings survive closing the dialog (e.g. to replay a trace and come back). */
-const useCtl = create<{ text: string; label: string; expected?: boolean; list: SavedFormula[]; last: SavedFormula | null; tab: Tab; templateId: string; args: TemplateArgs }>(() => ({
+const useCtl = create<CtlState>(() => ({
   text: "",
   label: "",
   list: [],
   last: null,
   tab: "formulas",
+  deadlocks: "stutter",
+  basis: null,
   // "" until the person picks one: then the default suits the net (see defaultTemplateFor).
   templateId: "",
   args: {},
@@ -55,38 +73,46 @@ type Tab = "formulas" | "paths" | "faults";
 export function CtlDialog({ Modal, close }: { Modal: ModalType; close: () => void }) {
   const net = useStore((s) => s.net);
   const tab = useCtl((s) => s.tab);
+  const cn = compiled(net);
   const sems = semanticsFor(net);
-  const [semantics, setSemantics] = useState<CtlSemantics>(sems[0]);
-  const [limit, setLimit] = useState(sems.length > 1 ? 20000 : 50000);
-  const [deadlocks, setDeadlocks] = useState<"stutter" | "maximal">("stutter");
-  const [sys, setSys] = useState<{ ts: TransitionSystem; net: Net; key: string } | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [progress, setProgress] = useState(0);
-  const [error, setError] = useState<string | null>(null);
-  const abort = useRef<AbortController | null>(null);
-  useEffect(() => () => abort.current?.abort(), []);
+  const { deadlocks, ...stored } = useCtl();
+  const semantics = stored.semantics && sems.includes(stored.semantics) ? stored.semantics : sems[0];
+  const limit = stored.limit ?? (sems.length > 1 ? 20000 : 50000);
+  const [current, setCurrent] = useState<SpaceSize | null>(null);
+  // Several checks in a row share the state space that the first of them built in the background.
+  const built = useRef<{ cn: CompiledNet; key: string } | null>(null);
+  const background = useBackground();
+  const { busy, error } = background;
+  /** States found so far, while the state space is being built. */
+  const [progress, setProgress] = useState<number | null>(null);
   const key = `${semantics}|${limit}`;
-  const current = sys && sys.net === net && sys.key === key ? sys.ts : null;
+  const settings = `${key}|${deadlocks}`;
+  // Verdicts on another net, or with other settings, say nothing about this one.
+  useEffect(() => {
+    const { basis, list } = useCtl.getState();
+    if (basis?.cn !== cn || basis.settings !== settings)
+      useCtl.setState({ basis: { cn, settings }, last: null, list: list.map((f) => ({ ...f, result: undefined, error: undefined })) });
+    if (built.current?.cn !== cn || built.current.key !== key) setCurrent(null);
+  }, [cn, key, settings]);
 
-  /** The state space for the current settings, built on first use. */
-  const system = async (): Promise<TransitionSystem | null> => {
-    if (current) return current;
-    abort.current?.abort();
-    const ac = new AbortController();
-    abort.current = ac;
-    setBusy(true);
-    setError(null);
+  /** See that there is a state space for the current settings to ask about. It is built on first use. */
+  const ready = async () => {
+    if (built.current?.cn === cn && built.current.key === key) return;
+    built.current = null;
+    setCurrent(null);
     setProgress(0);
     try {
-      const ts = await buildSystem(net, semantics, { maxStates: limit, signal: ac.signal, onProgress: setProgress });
-      setSys({ ts, net, key });
-      return ts;
-    } catch (e) {
-      setError((e as Error).name === "AbortError" ? "Stopped." : (e as Error).message);
-      return null;
+      setCurrent(await background.ask("explore", { net, semantics, maxStates: limit }, setProgress));
+      built.current = { cn, key };
     } finally {
-      if (abort.current === ac) setBusy(false);
+      setProgress(null);
     }
+  };
+  /** End what runs. The state space goes with it. */
+  const stop = () => {
+    background.stop();
+    built.current = null;
+    setCurrent(null);
   };
 
   return (
@@ -94,7 +120,7 @@ export function CtlDialog({ Modal, close }: { Modal: ModalType; close: () => voi
       <div className="rg-head wrap ctl-settings">
         <label>
           Semantics{" "}
-          <select value={semantics} onChange={(e) => setSemantics(e.target.value as CtlSemantics)} data-testid="ctl-semantics">
+          <select value={semantics} disabled={busy} onChange={(e) => useCtl.setState({ semantics: e.target.value as CtlSemantics })} data-testid="ctl-semantics">
             {sems.map((s) => (
               <option key={s} value={s}>
                 {SEMANTICS_LABEL[s]}
@@ -103,26 +129,26 @@ export function CtlDialog({ Modal, close }: { Modal: ModalType; close: () => voi
           </select>
         </label>
         <label>
-          up to <input type="number" min={100} max={2000000} step={1000} value={limit} onChange={(e) => setLimit(Math.max(100, Number(e.target.value) || 100))} style={{ width: 100 }} /> states
+          up to <NumInput integer min={100} max={2000000} value={limit} disabled={busy} onChange={(v) => useCtl.setState({ limit: v })} style={{ width: 100 }} /> states
         </label>
         <label title="How paths that end in a dead marking are read">
           Dead markings{" "}
-          <select value={deadlocks} onChange={(e) => setDeadlocks(e.target.value as "stutter" | "maximal")}>
+          <select value={deadlocks} disabled={busy} onChange={(e) => useCtl.setState({ deadlocks: e.target.value as Deadlocks })}>
             <option value="stutter">repeat forever</option>
             <option value="maximal">end the path</option>
           </select>
         </label>
         {busy && (
-          <button className="small" onClick={() => abort.current?.abort()}>
+          <button className="small" onClick={stop} data-testid="ctl-stop">
             Stop
           </button>
         )}
       </div>
       <p className="muted small" role="status" data-testid="ctl-status">
-        {busy
+        {progress !== null
           ? `Building the state space… ${progress ? `${progress.toLocaleString()} states` : ""}`
           : current
-            ? `State space: ${current.markings.length.toLocaleString()} states, ${current.complete ? "complete" : "cut off at the limit (verdicts that depend on the rest are unknown)"}.`
+            ? `State space: ${current.states.toLocaleString()} states, ${current.complete ? "complete" : "cut off at the limit (verdicts that depend on the rest are unknown)"}.`
             : "The state space is built when you first check something."}
       </p>
       {error && <p className="error-text small">{error}</p>}
@@ -139,14 +165,14 @@ export function CtlDialog({ Modal, close }: { Modal: ModalType; close: () => voi
           </button>
         ))}
       </div>
-      {tab === "formulas" && <FormulasTab net={net} system={system} deadlocks={deadlocks} busy={busy} />}
-      {tab === "paths" && <PathsTab net={net} system={system} deadlocks={deadlocks} busy={busy} />}
-      {tab === "faults" && <FaultsTab net={net} limit={limit} deadlocks={deadlocks} />}
+      {tab === "formulas" && <FormulasTab net={net} background={background} ready={ready} deadlocks={deadlocks} />}
+      {tab === "paths" && <PathsTab net={net} background={background} ready={ready} settings={settings} deadlocks={deadlocks} />}
+      {tab === "faults" && <FaultsTab net={net} background={background} limit={limit} deadlocks={deadlocks} />}
     </Modal>
   );
 }
 
-type SystemFn = () => Promise<TransitionSystem | null>;
+type Background = ReturnType<typeof useBackground>;
 
 // ---------- formulas ----------
 
@@ -210,7 +236,12 @@ function FormulaBox({ net, value, onChange, testid, rows = 3, placeholder }: { n
           )}
         </div>
       )}
-      {!p && value.trim() && <div className="ok-text small">✓ Well formed</div>}
+      {!p && value.trim() && (
+        <div className="ok-text small">
+          ✓ Well formed
+          {value.replace(/"[^"]*"/g, "").includes("+") && <span className="muted"> · “+” means “or”, as in Charlie. To add up tokens, write sum(p, q).</span>}
+        </div>
+      )}
     </div>
   );
 }
@@ -225,7 +256,7 @@ function SyntaxHelp() {
         <dt>Propositions</dt>
         <dd className="mono">deadlock · fireable(t)</dd>
         <dt>Boolean</dt>
-        <dd className="mono">! &amp; | -&gt; &lt;-&gt;</dd>
+        <dd className="mono">! &amp; | (or +) -&gt; &lt;-&gt;</dd>
         <dt>Temporal</dt>
         <dd className="mono">EX AX EF AF EG AG · E[φ U ψ] · A[φ U ψ]</dd>
       </dl>
@@ -281,7 +312,7 @@ function FieldInput({ net, f, value, onChange }: { net: Net; f: TemplateField; v
     case "places":
       return <MultiSelect options={places} value={(value as string[]) ?? []} onChange={onChange} label={f.label} />;
     case "number":
-      return <input type="number" min={0} value={value === undefined ? "" : String(value)} placeholder={f.default !== undefined ? String(f.default) : ""} onChange={(e) => onChange(e.target.value === "" ? undefined : Number(e.target.value))} aria-label={f.label} />;
+      return <NumInput optional integer min={0} value={value as number | undefined} placeholder={f.default !== undefined ? String(f.default) : ""} onChange={onChange} label={f.label} />;
     case "choice":
       return (
         <select value={(value as string) ?? String(f.default ?? "")} onChange={(e) => onChange(e.target.value)} aria-label={f.label}>
@@ -389,35 +420,33 @@ function TemplatePicker({ net, onUse }: { net: Net; onUse: (t: PropertyTemplate,
   );
 }
 
-function FormulasTab({ net, system, deadlocks, busy }: { net: Net; system: SystemFn; deadlocks: "stutter" | "maximal"; busy: boolean }) {
+function FormulasTab({ net, background: { ask, work, busy }, ready, deadlocks }: { net: Net; background: Background; ready: () => Promise<void>; deadlocks: Deadlocks }) {
   const { text, label, expected, list, last } = useCtl();
-  const [checking, setChecking] = useState(false);
   const check = async (f: SavedFormula): Promise<SavedFormula> => {
-    const ts = await system();
-    if (!ts) return { ...f, result: undefined, error: "No state space" };
+    await ready();
     try {
-      return { ...f, result: checkCtl(ts, f.text, { deadlocks, trace: true }), error: undefined };
+      return { ...f, result: await ask("check", { formula: f.text, deadlocks }), error: undefined };
     } catch (e) {
+      if ((e as Error).name === "AbortError") throw e;
       return { ...f, result: undefined, error: (e as Error).message };
     }
   };
-  const checkBox = async () => {
-    if (!text.trim()) return;
-    setChecking(true);
-    const r = await check({ id: 0, label: label || "Formula", text, expected });
-    useCtl.setState({ last: r });
-    setChecking(false);
-  };
-  const checkAll = async () => {
-    setChecking(true);
-    const out: SavedFormula[] = [];
-    for (const f of useCtl.getState().list) {
-      out.push(await check(f));
-      await new Promise((r) => setTimeout(r, 0));
-    }
-    useCtl.setState({ list: out });
-    setChecking(false);
-  };
+  const checkBox = () =>
+    work(async () => {
+      const { basis } = useCtl.getState();
+      const r = await check({ id: 0, label: label || "Formula", text, expected });
+      if (useCtl.getState().basis === basis && useCtl.getState().text === text) useCtl.setState({ last: r });
+    });
+  const checkAll = () =>
+    work(async () => {
+      const { basis, list } = useCtl.getState();
+      for (const f of list) {
+        const done = await check(f);
+        // The list may have changed meanwhile, and so may what the results belong to.
+        if (useCtl.getState().basis !== basis) break;
+        useCtl.setState((s) => ({ list: s.list.map((x) => (x.id === f.id ? done : x)) }));
+      }
+    });
   const add = (f: Omit<SavedFormula, "id">) => useCtl.setState((s) => ({ list: [...s.list, { ...f, id: nextId++ }] }));
   return (
     <div className="ctl-formulas">
@@ -436,8 +465,8 @@ function FormulasTab({ net, system, deadlocks, busy }: { net: Net; system: Syste
           <FormulaBox net={net} value={text} onChange={(v) => useCtl.setState({ text: v, last: null })} testid="ctl-formula" rows={4} placeholder="e.g. AG(p1 -> EF(p2)) or EF(deadlock)" />
           <SyntaxHelp />
           <div className="btn-row">
-            <button className="small primary" onClick={() => void checkBox()} disabled={!text.trim() || checking || busy} data-testid="ctl-check">
-              {checking ? "Checking…" : "Check"}
+            <button className="small primary" onClick={() => void checkBox()} disabled={!text.trim() || busy} data-testid="ctl-check">
+              {busy ? "Checking…" : "Check"}
             </button>
             <button className="small" onClick={() => add({ label: label || `Formula ${list.length + 1}`, text, expected })} disabled={!text.trim()} data-testid="ctl-add">
               Add to list
@@ -453,7 +482,7 @@ function FormulasTab({ net, system, deadlocks, busy }: { net: Net; system: Syste
       <section>
         <div className="steps-head">
           <h4>Saved formulas ({list.length})</h4>
-          <button className="small" disabled={!list.length || checking || busy} onClick={() => void checkAll()} data-testid="ctl-check-all">
+          <button className="small" disabled={!list.length || busy} onClick={() => void checkAll()} data-testid="ctl-check-all">
             Check all
           </button>
           {list.length > 0 && (
@@ -578,7 +607,19 @@ function markingText(m: Record<string, number> | undefined): string {
 
 // ---------- paths ----------
 
-function PathsTab({ net, system, deadlocks, busy }: { net: Net; system: SystemFn; deadlocks: "stutter" | "maximal"; busy: boolean }) {
+function PathsTab({
+  net,
+  background: { ask, work, busy },
+  ready,
+  settings,
+  deadlocks,
+}: {
+  net: Net;
+  background: Background;
+  ready: () => Promise<void>;
+  settings: string;
+  deadlocks: Deadlocks;
+}) {
   const transitions = useMemo(() => transitionChoices(net).map((t) => ({ value: t, label: t })), [net]);
   const [target, setTarget] = useState("");
   const [require, setRequire] = useState<string[]>([]);
@@ -589,27 +630,22 @@ function PathsTab({ net, system, deadlocks, busy }: { net: Net; system: SystemFn
   const [goal, setGoal] = useState("");
   const [ignoring, setIgnoring] = useState<string[]>([]);
   const [advice, setAdvice] = useState<AdviceComparison | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const find = async () => {
-    setError(null);
-    const ts = await system();
-    if (!ts) return;
-    try {
-      setResult(findPaths(ts, { target, require, requireAny, forbid, mode, deadlocks, limit: 20 }));
-    } catch (e) {
-      setError((e as Error).message);
-    }
-  };
-  const compare = async () => {
-    setError(null);
-    const ts = await system();
-    if (!ts) return;
-    try {
-      setAdvice(compareAdvicePaths(ts, { goal, ignoring, deadlocks }));
-    } catch (e) {
-      setError((e as Error).message);
-    }
-  };
+  useEffect(() => {
+    setResult(null);
+    setAdvice(null);
+  }, [settings]);
+  const find = () =>
+    work(async () => {
+      setResult(null);
+      await ready();
+      setResult(await ask("paths", { target, require, requireAny, forbid, mode, deadlocks, limit: 20 }));
+    });
+  const compare = () =>
+    work(async () => {
+      setAdvice(null);
+      await ready();
+      setAdvice(await ask("advice", { goal, ignoring, deadlocks }));
+    });
   return (
     <div className="ctl-paths">
       <p className="muted small">Firing sequences from the initial marking to a target (§7.3.2), e.g. the shortest way to a parking bay, with transitions that must or must not fire on the way.</p>
@@ -663,7 +699,6 @@ function PathsTab({ net, system, deadlocks, busy }: { net: Net; system: SystemFn
           )}
         </section>
       </div>
-      {error && <p className="error-text small">{error}</p>}
       {result && (
         <div data-testid="path-result">
           <p className="small">
@@ -699,35 +734,27 @@ function PathView({ title, p }: { title: string; p: FiringPath }) {
 
 // ---------- fault tolerance ----------
 
-function FaultsTab({ net, limit, deadlocks }: { net: Net; limit: number; deadlocks: "stutter" | "maximal" }) {
+function FaultsTab({ net, background: { ask, work, busy }, limit, deadlocks }: { net: Net; background: Background; limit: number; deadlocks: Deadlocks }) {
   const [faults, setFaults] = useState<{ place: string; tokens: number }[]>([{ place: "", tokens: 1 }]);
   const [wrong, setWrong] = useState("");
   const [goal, setGoal] = useState("");
   const [correct, setCorrect] = useState("");
   const [report, setReport] = useState<FaultToleranceReport | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const run = () => {
-    setBusy(true);
-    setError(null);
-    setTimeout(() => {
-      try {
-        setReport(
-          faultTolerance(net, {
-            faults: faults.filter((f) => f.place),
-            wrongAdvice: wrong,
-            goal: goal.trim() || undefined,
-            correctAdvice: correct.trim() || undefined,
-            maxStates: limit,
-            deadlocks,
-          }),
-        );
-      } catch (e) {
-        setError((e as Error).message);
-      }
-      setBusy(false);
-    }, 30);
-  };
+  const run = () =>
+    work(async () => {
+      setReport(null);
+      setReport(
+        await ask("faults", {
+          net,
+          faults: faults.filter((f) => f.place),
+          wrongAdvice: wrong,
+          goal: goal.trim() || undefined,
+          correctAdvice: correct.trim() || undefined,
+          maxStates: limit,
+          deadlocks,
+        }),
+      );
+    });
   const res = (label: string, r: CtlResult | undefined) =>
     r && (
       <tr>
@@ -749,7 +776,7 @@ function FaultsTab({ net, limit, deadlocks }: { net: Net; limit: number; deadloc
         {faults.map((f, i) => (
           <div key={i} className="rule-row">
             <PlaceSelect net={net} value={f.place} onChange={(v) => setFaults(faults.map((x, j) => (j === i ? { ...x, place: v } : x)))} label={`Fault ${i + 1} place`} />
-            <input type="number" value={f.tokens} onChange={(e) => setFaults(faults.map((x, j) => (j === i ? { ...x, tokens: Math.round(Number(e.target.value) || 0) } : x)))} style={{ width: 70 }} aria-label={`Fault ${i + 1} tokens`} />
+            <NumInput integer value={f.tokens} onChange={(tokens) => setFaults(faults.map((x, j) => (j === i ? { ...x, tokens } : x)))} style={{ width: 70 }} label={`Fault ${i + 1} tokens`} />
             <button className="icon small" aria-label={`Remove fault ${i + 1}`} disabled={faults.length < 2} onClick={() => setFaults(faults.filter((_, j) => j !== i))}>
               ✕
             </button>
@@ -766,11 +793,10 @@ function FaultsTab({ net, limit, deadlocks }: { net: Net; limit: number; deadloc
       <span className="field-label">Correct advice (optional)</span>
       <FormulaBox net={net} value={correct} onChange={setCorrect} rows={2} />
       <div className="btn-row">
-        <button className="small primary" disabled={busy || !wrong.trim() || !faults.some((f) => f.place)} onClick={run}>
+        <button className="small primary" disabled={busy || !wrong.trim() || !faults.some((f) => f.place)} onClick={() => void run()}>
           {busy ? "Checking…" : "Check fault tolerance"}
         </button>
       </div>
-      {error && <p className="error-text small">{error}</p>}
       {report && (
         <div>
           <ul className="small">

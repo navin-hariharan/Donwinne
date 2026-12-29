@@ -1,7 +1,7 @@
 // Automatic placement for the composition operators: put the new step and its control system
 // next to the gluing places, where they do not cover existing nodes.
 
-import { Net, Point } from "@pns/core";
+import { Net, Point, extent } from "@pns/core";
 import { LAYOUT, controlSystemOffsets, stepHeight } from "./blocks";
 
 /** Minimum distance between the centres of two nodes. */
@@ -142,8 +142,8 @@ export function controlSystemPositions(control: Point, n: number, mirror: boolea
 export function normalise(net: Net): void {
   const nodes = [...net.places, ...net.transitions];
   if (nodes.length === 0) return;
-  const dx = 80 - Math.min(...nodes.map((n) => n.x));
-  const dy = 80 - Math.min(...nodes.map((n) => n.y));
+  const dx = 80 - extent(nodes.map((n) => n.x))[0];
+  const dy = 80 - extent(nodes.map((n) => n.y))[0];
   for (const n of nodes) {
     n.x = Math.round(n.x + dx);
     n.y = Math.round(n.y + dy);

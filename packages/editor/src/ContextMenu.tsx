@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef } from "react";
-import { ARC_KINDS, arcKindsFor, FTNodeType, isColoured, isFaultTree, isPlace } from "@pns/core";
+import { ARC_KINDS, arcKindsFor, FTNodeType, hasInscription, isColoured, isFaultTree, isPlace } from "@pns/core";
 import {
   addFTNode,
   addNote,
@@ -136,7 +136,7 @@ export function ContextMenu() {
       items.push({ label: "Ungroup subnet", action: run(() => ungroupSubnet(id)) });
     }
     if (a && !multi) {
-      if (net.netClass !== "freestyle") items.push({ label: "Edit inscription", action: edit("inscription") });
+      if (hasInscription(a.kind, net.netClass)) items.push({ label: "Edit inscription", action: edit("inscription") });
       items.push({ label: "Reverse direction", action: run(() => reverseArc(a.id)), disabled: a.kind !== "normal" });
       if (a.points?.length) items.push({ label: "Straighten (remove bends)", action: run(() => updateArc(a.id, { points: undefined })) });
       if (isPlace(net, a.source) && net.netClass !== "freestyle") {

@@ -18,9 +18,11 @@ import {
   Transition,
   allowsExtendedArcs,
   arcKindsFor,
+  hasInscription,
   compile,
   defaultTransitionKind,
   emptyNet,
+  extent,
   fire,
   initialMarking,
   isAmbient,
@@ -37,6 +39,7 @@ import { screenClassFor } from "./responsive";
 import { Edition, classInEdition, isEdition } from "./edition";
 import { validateFaultTree } from "@pns/ft";
 import { Step, ambientErrors } from "@pns/apn";
+import { validateNet } from "@pns/io";
 import { TimedState, timedDelay, timedEnabled, timedFire, timedInit } from "@pns/sim";
 
 /** Dialogs for Konios's Ambient Petri nets. */
@@ -54,6 +57,8 @@ export interface SimStep {
   /** Ambient nets: the step U that was fired, and the transitions in it. */
   step?: Step;
   transitionIds?: string[];
+  /** How many steps led here, where that is no longer its place in the history. */
+  no?: number;
 }
 
 export interface View {
@@ -63,6 +68,8 @@ export interface View {
 }
 
 interface Clipboard {
+  /** The class of the net that the copy was taken from. */
+  netClass: NetClass;
   places: Place[];
   transitions: Transition[];
   arcs: Arc[];
@@ -87,6 +94,8 @@ export interface State {
   /** Browser File System Access handle, when the file was opened or saved that way. */
   fileHandle: unknown;
   dirty: boolean;
+  /** Counts the models opened so far, to tell whether this is still the same one. */
+  opened: number;
   past: Net[];
   future: Net[];
 
@@ -114,17 +123,17 @@ export interface State {
    * runs that instead and leaves it to the action to clear the toast.
    */
   toast: { text: string; kind: "info" | "error"; onClick?: () => void } | null;
+  /** What the last file opened or exported could not keep, listed in a window of its own. */
+  notes: { title: string; items: string[] } | null;
   bindingPicker: { transitionId: string; bindings: Binding[]; x: number; y: number } | null;
   contextMenu: { x: number; y: number; world: Point; targetId: string | null } | null;
   inlineEdit: { id: string; field: InlineField } | null;
-  dialog: null | "new" | "help" | "search" | "rg" | "about" | "analysis" | AmbientDialog | "ctl" | "slice" | "framework" | "docs";
+  dialog: null | "new" | "help" | "search" | "rg" | "about" | "analysis" | AmbientDialog | "ctl" | "slice" | "framework" | "docs" | "notes";
   theme: "light" | "dark" | "system";
   panel: "problems" | "elements" | "simulation" | "plot" | "faultTree";
   bottomOpen: boolean;
   /** On screens without the docked properties panel: whether its sheet or drawer is open. */
   propsOpen: boolean;
-  /** Bumped to ask the fault tree panel to run its analysis. */
-  ftRunRequest: number;
   /** Heights and widths the user dragged the panel dividers to; undefined = default. */
   bottomHeight?: number;
   propsWidth?: number;
@@ -185,22 +194,21 @@ type Prefs = Partial<Pick<State, "theme" | "snapToGrid" | "showMinimap" | "seenW
 
 function loadPrefs(): Prefs {
   try {
-    return JSON.parse(localStorage.getItem(PREFS_KEY) ?? "{}");
+    return JSON.parse(localStorage.getItem(PREFS_KEY) ?? "{}") ?? {};
   } catch {
     return {};
   }
 }
 
-function loadAutosave(): { net: Net; fileName: string | null } | null {
+/** The model of the last session. One that cannot be read is left out, like any other broken file. */
+function loadAutosave(): Pick<State, "net" | "fileName" | "dirty"> | null {
   try {
-    const raw = localStorage.getItem(AUTOSAVE_KEY);
-    if (!raw) return null;
-    const v = JSON.parse(raw);
-    if (v?.net?.format === "pns/1") return v;
+    const v = JSON.parse(localStorage.getItem(AUTOSAVE_KEY) ?? "null");
+    if (!v) return null;
+    return { net: validateNet(v.net), fileName: typeof v.fileName === "string" ? v.fileName : null, dirty: v.dirty !== false };
   } catch {
-    /* ignore */
+    return null;
   }
-  return null;
 }
 
 function loadRecent(): RecentFile[] {
@@ -222,7 +230,8 @@ export const useStore = create<State>(() => ({
   filePath: null,
   fileName: restored?.fileName ?? null,
   fileHandle: null,
-  dirty: false,
+  dirty: hasContent(restored?.net) && restored!.dirty,
+  opened: 0,
   past: [],
   future: [],
   selection: [],
@@ -240,6 +249,7 @@ export const useStore = create<State>(() => ({
   showTrail: prefs.showTrail ?? true,
   trailFrom: 0,
   toast: null,
+  notes: null,
   bindingPicker: null,
   contextMenu: null,
   inlineEdit: null,
@@ -250,7 +260,6 @@ export const useStore = create<State>(() => ({
   // canvas gets the room. It opens for the token game, for problems that stop it, and on request.
   bottomOpen: false,
   propsOpen: false,
-  ftRunRequest: 0,
   bottomHeight: prefs.bottomHeight,
   propsWidth: prefs.propsWidth,
   fitRequest: restored ? 1 : 0,
@@ -266,17 +275,35 @@ export const useStore = create<State>(() => ({
 const set = useStore.setState;
 const get = useStore.getState;
 
+/** Keep the model for the next start. The texts of recent files make room for it, the oldest first. */
+function autosave() {
+  clearTimeout(autosaveTimer);
+  autosaveTimer = undefined;
+  const { net, fileName, dirty } = get();
+  const text = JSON.stringify({ net, fileName, dirty });
+  for (;;) {
+    try {
+      localStorage.setItem(AUTOSAVE_KEY, text);
+      return;
+    } catch {
+      const { recentFiles } = get();
+      if (!recentFiles.length) return; // too large, or no storage at all
+      forgetRecent(recentFiles[recentFiles.length - 1]);
+    }
+  }
+}
+
 let autosaveTimer: ReturnType<typeof setTimeout> | undefined;
+if (typeof window !== "undefined") {
+  // The last changes must not wait for the timer when the page goes away.
+  const leave = () => autosaveTimer !== undefined && autosave();
+  window.addEventListener("pagehide", leave);
+  document.addEventListener("visibilitychange", () => document.visibilityState === "hidden" && leave());
+}
 useStore.subscribe((s, prev) => {
-  if (s.net !== prev.net || s.fileName !== prev.fileName) {
+  if (s.net !== prev.net || s.fileName !== prev.fileName || s.dirty !== prev.dirty) {
     clearTimeout(autosaveTimer);
-    autosaveTimer = setTimeout(() => {
-      try {
-        localStorage.setItem(AUTOSAVE_KEY, JSON.stringify({ net: get().net, fileName: get().fileName }));
-      } catch {
-        /* storage full or unavailable */
-      }
-    }, 400);
+    autosaveTimer = setTimeout(autosave, 400);
   }
   if (
     s.theme !== prev.theme ||
@@ -306,13 +333,14 @@ let coalesceTime = 0;
 
 /**
  * Replace the net, recording an undo step. Calls with the same `coalesce` key within
- * a short time (e.g. typing in a field, dragging) share one undo step.
+ * a short time (e.g. typing in a field, dragging) share one undo step. Returns whether the net
+ * changed: during the token game, and when it is read-only, it does not.
  */
-export function edit(fn: (net: Net) => Net, coalesce?: string) {
+export function edit(fn: (net: Net) => Net, coalesce?: string): boolean {
   const s = get();
-  if (s.mode === "simulate" || locked()) return;
+  if (s.mode === "simulate" || locked()) return false;
   const next = fn(s.net);
-  if (next === s.net) return;
+  if (next === s.net) return false;
   const now = Date.now();
   const merge = coalesce && coalesce === coalesceKey && now - coalesceTime < 1500;
   coalesceKey = coalesce ?? null;
@@ -323,6 +351,7 @@ export function edit(fn: (net: Net) => Net, coalesce?: string) {
     future: [],
     dirty: true,
   });
+  return true;
 }
 
 export function endCoalesce() {
@@ -436,11 +465,23 @@ export function setTool(tool: Tool) {
   set({ tool, contextMenu: null });
 }
 
-export function toast(text: string, kind: "info" | "error" = "info") {
-  set({ toast: { text, kind } });
-  setTimeout(() => {
-    if (get().toast?.text === text) set({ toast: null });
-  }, kind === "error" ? 6000 : 2800);
+export function toast(text: string, kind: "info" | "error" = "info", onClick?: () => void) {
+  const shown = { text, kind, onClick };
+  set({ toast: shown });
+  setTimeout(
+    () => {
+      if (get().toast === shown) set({ toast: null });
+    },
+    onClick ? 12000 : kind === "error" ? 6000 : 2800,
+  );
+}
+
+/** Say that a file was opened or exported, and what it lost on the way: one point here, several on a click. */
+export function toastWithNotes(done: string, title: string, notes: string[]) {
+  if (!notes.length) return toast(done);
+  if (notes.length === 1) return toast(`${done}. ${notes[0]}`, "error");
+  const items = [...notes];
+  toast(`${done}, with ${items.length} remarks. Click here to read them.`, "error", () => set({ toast: null, notes: { title, items }, dialog: "notes" }));
 }
 
 // ---------- pages (subnets) ----------
@@ -509,7 +550,7 @@ export function groupIntoSubnet(kind: "transition" | "place") {
   const coarseName = `Subnet${num}`;
   const x = snap(cx, true);
   const y = snap(cy, true);
-  edit((n) => ({
+  const done = edit((n) => ({
     ...n,
     places: [
       ...n.places.map((p) => (ids.has(p.id) ? { ...p, parent: coarseId } : p)),
@@ -521,6 +562,7 @@ export function groupIntoSubnet(kind: "transition" | "place") {
     ],
     notes: n.notes?.map((x) => (ids.has(x.id) ? { ...x, parent: coarseId } : x)),
   }));
+  if (!done) return;
   set({ selection: [coarseId] });
   toast(`Created subnet ${coarseName}. Double-click it to open.`);
 }
@@ -604,8 +646,8 @@ export function addTransition(x: number, y: number, extra: Partial<Transition> =
 
 export function addNote(x: number, y: number): string {
   const id = newId("n");
-  edit((net) => ({ ...net, notes: [...(net.notes ?? []), { id, x, y, text: "Note", parent: get().page ?? undefined }] }));
-  set({ selection: [id], inlineEdit: { id, field: "note" } });
+  if (edit((net) => ({ ...net, notes: [...(net.notes ?? []), { id, x, y, text: "Note", parent: get().page ?? undefined }] })))
+    set({ selection: [id], inlineEdit: { id, field: "note" } });
   return id;
 }
 
@@ -649,6 +691,9 @@ export function updateFTNode(id: string, patch: Partial<FTNode>, coalesce?: stri
   edit((net) => ({ ...net, faultTree: { ...net.faultTree!, nodes: net.faultTree!.nodes.map((n) => (n.id === id ? { ...n, ...patch } : n)) } }), coalesce);
 }
 
+/** "An inhibitor arc", "a read arc". */
+const anArc = (kind: ArcKind) => `${/^[aeiou]/.test(kind) ? "An" : "A"} ${kind} arc`;
+
 /** Add an arc; returns an error message if the arc is not allowed. */
 export function addArc(source: string, target: string, points: Point[] = [], kindOverride?: ArcKind): string | null {
   const s = get();
@@ -658,7 +703,7 @@ export function addArc(source: string, target: string, points: Point[] = [], kin
   const toPlace = isPlace(net, target);
   if (fromPlace === toPlace) return net.netClass === "freestyle" ? addFreeArc(source, target, points) : "Arcs must join a place and a transition";
   const kind = kindOverride ?? s.arcKind;
-  if (kind !== "normal" && !fromPlace) return `${/^[aeiou]/.test(kind) ? "An" : "A"} ${kind} arc must go from a place to a transition`;
+  if (kind !== "normal" && !fromPlace) return `${anArc(kind)} must go from a place to a transition`;
   if (kind === "modifier" && !arcKindsFor(net.netClass).includes("modifier")) return "Modifier arcs need a stochastic, continuous or hybrid net";
   // A P/T net becomes an extended net instead (below); other classes refuse kinds they don't have.
   if (net.netClass !== "pt" && !arcKindsFor(net.netClass).includes(kind))
@@ -666,11 +711,12 @@ export function addArc(source: string, target: string, points: Point[] = [], kin
   const existing = net.arcs.find((a) => a.source === source && a.target === target && a.kind === kind);
   if (existing) {
     // Drawing the same arc again means "change this arc": select it and edit its weight or inscription.
-    set({ selection: [existing.id], inlineEdit: { id: existing.id, field: "inscription" } });
+    set({ selection: [existing.id], inlineEdit: hasInscription(kind, net.netClass) ? { id: existing.id, field: "inscription" } : null });
     return null;
   }
   const id = newId("a");
-  const defaultInscription = isColoured(net.netClass) ? defaultColouredInscription(net, fromPlace ? source : target) : kind === "reset" ? "" : "1";
+  // A reset or modifier arc means the whole place, unless it names colours.
+  const defaultInscription = kind === "reset" || kind === "modifier" ? "" : isColoured(net.netClass) ? defaultColouredInscription(net, fromPlace ? source : target) : "1";
   edit((n) => ({
     ...n,
     netClass: kind !== "normal" && !allowsExtendedArcs(n.netClass) ? "xpt" : n.netClass,
@@ -886,7 +932,7 @@ export function reconnectArc(arcId: string, end: "source" | "target", nodeId: st
   if (!arc) return null;
   const next = { ...arc, [end]: nodeId };
   if (isPlace(net, next.source) === isPlace(net, next.target) && net.netClass !== "freestyle") return "Arcs must join a place and a transition";
-  if (next.kind !== "normal" && !isPlace(net, next.source)) return `A ${next.kind} arc must start at a place`;
+  if (next.kind !== "normal" && !isPlace(net, next.source)) return `${anArc(next.kind)} must start at a place`;
   updateArc(arcId, { [end]: nodeId, points: undefined });
   return null;
 }
@@ -895,7 +941,7 @@ export function reverseArc(arcId: string) {
   const arc = get().net.arcs.find((a) => a.id === arcId);
   if (!arc) return;
   if (arc.kind !== "normal") {
-    toast(`${/^[aeiou]/.test(arc.kind) ? "An" : "A"} ${arc.kind} arc must start at a place, so it can't be reversed`, "error");
+    toast(`${anArc(arc.kind)} must start at a place, so it can't be reversed`, "error");
     return;
   }
   updateArc(arcId, { source: arc.target, target: arc.source, points: arc.points?.slice().reverse() });
@@ -947,7 +993,7 @@ export function copySelection() {
   const ftIds = new Set(ftNodes.map((n) => n.id));
   const ftEdges = (s.net.faultTree?.edges ?? []).filter((e) => ftIds.has(e.source) && ftIds.has(e.target));
   if (!places.length && !transitions.length && !notes.length && !ftNodes.length) return false;
-  clipboard = { places, transitions, arcs, notes, ftNodes, ftEdges };
+  clipboard = { netClass: s.net.netClass, places, transitions, arcs, notes, ftNodes, ftEdges };
   lastPasteAt = null;
   return true;
 }
@@ -986,7 +1032,12 @@ export function paste(offset = 40, at: Point | null = get().pointer) {
   const ftTarget = isFaultTree(net.netClass);
   const clip: Clipboard = ftTarget
     ? { ...clipboard, places: [], transitions: [], arcs: [] }
-    : { ...clipboard, ftNodes: [], ftEdges: [] };
+    : { ...clipboard, ...asClass(clipboard, clipboard.netClass, net.netClass), ftNodes: [], ftEdges: [] };
+  // As when drawing them, a P/T net becomes an extended net for arcs of other kinds. Other classes leave out what they lack.
+  const netClass = net.netClass === "pt" && clip.arcs.some((a) => a.kind !== "normal") ? "xpt" : net.netClass;
+  const kinds = new Set(arcKindsFor(netClass));
+  const unfit = clip.arcs.filter((a) => !kinds.has(a.kind));
+  clip.arcs = clip.arcs.filter((a) => kinds.has(a.kind));
   // The topmost copied nodes go on the current page; nodes inside a copied subnet stay inside its copy.
   const copiedIds = new Set([...clip.places, ...clip.transitions].map((n) => n.id));
   const parentOf = (parent: string | undefined) => (parent && copiedIds.has(parent) ? map.get(parent) : page);
@@ -997,10 +1048,10 @@ export function paste(offset = 40, at: Point | null = get().pointer) {
   let dx = offset;
   let dy = offset;
   if (at && nodes.length && !(lastPasteAt && lastPasteAt.x === at.x && lastPasteAt.y === at.y)) {
-    const xs = nodes.map((n) => n.x);
-    const ys = nodes.map((n) => n.y);
-    dx = snap(at.x - (Math.min(...xs) + Math.max(...xs)) / 2, s.snapToGrid);
-    dy = snap(at.y - (Math.min(...ys) + Math.max(...ys)) / 2, s.snapToGrid);
+    const [x0, x1] = extent(nodes.map((n) => n.x));
+    const [y0, y1] = extent(nodes.map((n) => n.y));
+    dx = snap(at.x - (x0 + x1) / 2, s.snapToGrid);
+    dy = snap(at.y - (y0 + y1) / 2, s.snapToGrid);
   }
   lastPasteAt = at;
   const move = <T extends Point>(p: T): T => ({ ...p, x: p.x + dx, y: p.y + dy });
@@ -1041,8 +1092,9 @@ export function paste(offset = 40, at: Point | null = get().pointer) {
     target: map.get(e.target)!,
     points: e.points?.map(move),
   }));
-  edit((n) => ({
+  const done = edit((n) => ({
     ...n,
+    netClass,
     places: [...n.places, ...places],
     transitions: [...n.transitions, ...transitions],
     arcs: [...n.arcs, ...arcs],
@@ -1050,10 +1102,12 @@ export function paste(offset = 40, at: Point | null = get().pointer) {
     faultTree:
       ftNodes.length && n.faultTree ? { ...n.faultTree, nodes: [...n.faultTree.nodes, ...ftNodes], edges: [...n.faultTree.edges, ...ftEdges] } : n.faultTree,
   }));
+  if (!done) return;
+  if (unfit.length) toast(`Pasted without ${unfit.length === 1 ? "one arc" : `${unfit.length} arcs`} of a kind that this net does not have (${[...new Set(unfit.map((a) => a.kind))].join(", ")})`, "error");
+  else if (netClass !== net.netClass) toast("Switched to an extended net to allow these arc types");
   // The next paste cascades from this copy; what this model could not take stays as it was.
-  clipboard = ftTarget
-    ? { ...clipboard, notes, ftNodes, ftEdges }
-    : { ...clipboard, places, transitions, arcs, notes };
+  if (ftTarget) clipboard = { ...clipboard, notes, ftNodes, ftEdges };
+  else if (clipboard.netClass === net.netClass) clipboard = { ...clipboard, places, transitions, arcs, notes };
   set({ selection: [...places, ...transitions, ...notes, ...ftNodes].filter((n) => (n.parent ?? undefined) === page).map((n) => n.id) });
 }
 
@@ -1095,10 +1149,9 @@ export type AlignMode = "left" | "centerX" | "right" | "top" | "centerY" | "bott
 export function alignSelection(mode: AlignMode) {
   const nodes = selectedPositioned();
   if (nodes.length < 2) return;
-  const xs = nodes.map((n) => n.x);
-  const ys = nodes.map((n) => n.y);
+  const [minX, maxX] = extent(nodes.map((n) => n.x));
+  const [minY, maxY] = extent(nodes.map((n) => n.y));
   const pos = new Map<string, Point>();
-  const minX = Math.min(...xs), maxX = Math.max(...xs), minY = Math.min(...ys), maxY = Math.max(...ys);
   if (mode === "distributeX" || mode === "distributeY") {
     const key = mode === "distributeX" ? "x" : "y";
     const sorted = [...nodes].sort((a, b) => a[key] - b[key]);
@@ -1115,8 +1168,8 @@ export function alignSelection(mode: AlignMode) {
   setPositions(pos);
 }
 
-export function applyLayout(pos: Map<string, Point>, bends?: Map<string, Point[]>) {
-  edit((net) => {
+export function applyLayout(pos: Map<string, Point>, bends?: Map<string, Point[]>): boolean {
+  const done = edit((net) => {
     // Laid-out nodes get their labels back in the default spot.
     const upd = <T extends Positioned>(n: T): T => (pos.has(n.id) ? { ...n, ...pos.get(n.id)!, labelOffset: undefined } : n);
     return {
@@ -1127,10 +1180,41 @@ export function applyLayout(pos: Map<string, Point>, bends?: Map<string, Point[]
       arcs: net.arcs.map((a) => (bends?.has(a.id) ? { ...a, points: bends.get(a.id)!.length ? bends.get(a.id) : undefined } : pos.has(a.source) || pos.has(a.target) ? { ...a, points: undefined } : a)),
     };
   });
-  requestFit();
+  if (done) requestFit();
+  return done;
 }
 
 // ---------- net class ----------
+
+type Parts = Pick<Net, "places" | "transitions" | "arcs">;
+
+/** Places, transitions and arcs of a net of the class `from`, with what they need in a net of the class `to`. */
+function asClass(parts: Parts, from: NetClass, to: NetClass): Parts {
+  let { places, transitions, arcs } = parts;
+  if (from === to) return { places, transitions, arcs };
+  const plainNumber = (text: string) => /^\s*[\d.]*\s*$/.test(text);
+  const wasCol = isColoured(from);
+  const nowCol = isColoured(to);
+  if (nowCol && !wasCol) places = places.map((p) => ({ ...p, colourSet: p.colourSet ?? "Dot" }));
+  if (!nowCol && wasCol) {
+    places = places.map((p) => ({ ...p, colourSet: undefined, marking: plainNumber(p.marking) ? p.marking : "" }));
+    arcs = arcs.map((a) => ({ ...a, inscription: plainNumber(a.inscription) ? a.inscription : "1" }));
+    transitions = transitions.map((t) => ({ ...t, guard: undefined }));
+  }
+  const kind = defaultTransitionKind(to);
+  const base = timeBase(to);
+  transitions = transitions.map((t) => ({
+    ...t,
+    kind: kind && (!t.kind || (base === "continuous" ? true : t.kind === "continuous" && base !== "hybrid")) ? kind : base ? t.kind : undefined,
+    rate: kind && !t.rate ? "MassAction(1)" : t.rate,
+    interval: to === "timed" && !t.interval ? ["0", "inf"] : t.interval,
+    sound: to === "music" && !t.sound ? { note: "C4", duration: 0.3, instrument: "piano" } : t.sound,
+  }));
+  // Only a hybrid net has places of both sorts.
+  if (base === "continuous") places = places.map((p) => ({ ...p, continuous: true }));
+  else if (base !== "hybrid") places = places.map((p) => ({ ...p, continuous: undefined }));
+  return { places, transitions, arcs };
+}
 
 export function setNetClass(netClass: NetClass) {
   const net = get().net;
@@ -1150,30 +1234,10 @@ export function setNetClass(netClass: NetClass) {
   }
   edit((n) => {
     let declarations = n.declarations;
-    let places = n.places;
-    let arcs = n.arcs;
-    let transitions = n.transitions;
-    const wasCol = isColoured(n.netClass);
-    const nowCol = isColoured(netClass);
-    // Places get the Dot set below, so it must exist even when other colour sets were kept.
-    if (nowCol && !wasCol && !declarations.colourSets.some((c) => c.name === "Dot"))
+    // Places get the Dot set, so it must exist even when other colour sets were kept.
+    if (isColoured(netClass) && !isColoured(n.netClass) && !declarations.colourSets.some((c) => c.name === "Dot"))
       declarations = { ...declarations, colourSets: [{ name: "Dot", type: "dot" }, ...declarations.colourSets] };
-    if (nowCol && !wasCol) places = places.map((p) => ({ ...p, colourSet: p.colourSet ?? "Dot" }));
-    if (!nowCol && wasCol) {
-      places = places.map((p) => ({ ...p, colourSet: undefined, marking: /^\s*[\d.]*\s*$/.test(p.marking) ? p.marking : "" }));
-      arcs = arcs.map((a) => ({ ...a, inscription: /^\s*[\d.]*\s*$/.test(a.inscription) ? a.inscription : "1" }));
-    }
-    const kind = defaultTransitionKind(netClass);
-    const base = timeBase(netClass);
-    transitions = transitions.map((t) => ({
-      ...t,
-      kind: kind && (!t.kind || (base === "continuous" ? true : t.kind === "continuous" && base !== "hybrid")) ? kind : base ? t.kind : undefined,
-      rate: kind && !t.rate ? "MassAction(1)" : t.rate,
-      interval: netClass === "timed" && !t.interval ? ["0", "inf"] : t.interval,
-      sound: netClass === "music" && !t.sound ? { note: "C4", duration: 0.3, instrument: "piano" } : t.sound,
-    }));
-    if (base === "continuous") places = places.map((p) => ({ ...p, continuous: true }));
-    return { ...n, netClass, declarations, places, arcs, transitions, modulus: netClass === "modulo" ? n.modulus ?? 2 : n.modulus };
+    return { ...n, ...asClass(n, n.netClass, netClass), netClass, declarations, modulus: netClass === "modulo" ? n.modulus ?? 2 : n.modulus };
   });
   // A P/T net keeps the chosen kind: drawing a read arc there turns it into an extended net (as documented).
   if (netClass !== "pt" && !arcKindsFor(netClass).includes(get().arcKind)) set({ arcKind: "normal" });
@@ -1181,8 +1245,9 @@ export function setNetClass(netClass: NetClass) {
 
 export function loadNet(net: Net, fileName: string | null, filePath: string | null = null, fileHandle: unknown = null) {
   stopSimulation();
-  // The arc kind chosen in the previous model may not exist in this one (e.g. a reset arc in an APN).
-  set({ net, fileName, filePath, fileHandle, dirty: false, past: [], future: [], selection: [], page: null, dialog: null, arcKind: "normal", fitRequest: get().fitRequest + 1 });
+  // The tool and the arc kind chosen in the previous model may not exist in this one (a gate, or a reset arc in an APN).
+  const tool = get().tool === "note" ? "note" : "select";
+  set({ net, fileName, filePath, fileHandle, dirty: false, opened: get().opened + 1, past: [], future: [], selection: [], page: null, dialog: null, tool, arcKind: "normal", inlineEdit: null, contextMenu: null, highlight: [], ftFailed: [], fitRequest: get().fitRequest + 1 });
 }
 
 /** Whether the chosen edition offers this net class; if not, says so. */
@@ -1200,8 +1265,12 @@ export function newNet(netClass: NetClass) {
   loadNet(net, null);
 }
 
-export function markSaved(fileName: string, filePath: string | null, fileHandle: unknown = get().fileHandle) {
-  set({ dirty: false, fileName, filePath, fileHandle });
+/** The model was written to a file, as it was in the state `written` when that began. */
+export function markSaved(fileName: string, filePath: string | null, fileHandle: unknown = get().fileHandle, written: Pick<State, "net" | "opened"> = get()) {
+  const s = get();
+  // Another model has been opened since then, which must not be saved over this file.
+  if (s.opened !== written.opened) return;
+  set({ dirty: s.net !== written.net, fileName, filePath, fileHandle });
 }
 
 export function requestFit() {
@@ -1265,6 +1334,28 @@ export function currentMarking(): Marking | null {
   return s.mode === "simulate" ? s.sim[s.simIndex]?.marking ?? null : null;
 }
 
+/** The history of the token game keeps this many steps, so that a run left alone does not fill the memory. */
+const MOST_STEPS = 20_000;
+
+/** How many steps led to an entry of the history. */
+export function stepNumber(sim: SimStep[], index: number): number {
+  return sim[index]?.no ?? index;
+}
+
+/** Put a step after the current one. Later steps are dropped, and a trail that started among them restarts here. */
+export function addStep(step: SimStep) {
+  const s = get();
+  let sim = [...s.sim.slice(0, s.simIndex + 1), { ...step, no: stepNumber(s.sim, s.simIndex) + 1 }];
+  let trailFrom = Math.min(s.trailFrom, s.simIndex);
+  if (sim.length > MOST_STEPS) {
+    // The initial marking stays, and the newer half of the steps.
+    const dropped = MOST_STEPS / 2;
+    sim = [sim[0], ...sim.slice(dropped + 1)];
+    trailFrom = Math.max(0, trailFrom - dropped);
+  }
+  set({ sim, simIndex: sim.length - 1, trailFrom, bindingPicker: null });
+}
+
 type FireListener = (transition: Transition) => void;
 const fireListeners = new Set<FireListener>();
 export function onFire(l: FireListener) {
@@ -1274,12 +1365,13 @@ export function onFire(l: FireListener) {
   };
 }
 
-export function fireTransition(transitionId: string, binding: Binding) {
+/** Fire a transition in the token game; returns whether it did. */
+export function fireTransition(transitionId: string, binding: Binding): boolean {
   const s = get();
   const cn = compiled(s.net);
   const t = cn.transitions.find((x) => x.id === transitionId);
   const M = currentMarking();
-  if (!t || !M) return;
+  if (!t || !M) return false;
   try {
     const label = `${t.name}${showBinding(binding) ? " " + showBinding(binding) : ""}`;
     const ts = s.sim[s.simIndex]?.timed;
@@ -1288,12 +1380,13 @@ export function fireTransition(transitionId: string, binding: Binding) {
       const nt = timedFire(ts, t.index, binding);
       step = { marking: nt.marking, label: `${label} at t=${fmtTime(nt.time)}`, transitionId, timed: nt };
     } else step = { marking: fire(cn, t.index, binding, M), label, transitionId };
-    // Firing from an earlier step drops the later ones; a trail that started among them restarts here.
-    set({ sim: [...s.sim.slice(0, s.simIndex + 1), step], simIndex: s.simIndex + 1, bindingPicker: null, trailFrom: Math.min(s.trailFrom, s.simIndex) });
+    addStep(step);
     const tr = s.net.transitions.find((x) => x.id === transitionId);
     if (tr) fireListeners.forEach((l) => l(tr));
+    return true;
   } catch (e) {
     toast((e as Error).message, "error");
+    return false;
   }
 }
 
@@ -1311,13 +1404,8 @@ export function adoptMarking() {
   if (!M) return;
   const cn = compiled(s.net);
   const text = (slot: number) => (cn.coloured ? M[slot].toString() : M[slot].size ? String(M[slot].size) : "");
-  const net = {
-    ...s.net,
-    places: s.net.places.map((p) => {
-      const c = cn.places.find((x) => x.id === p.id);
-      return c ? { ...p, marking: text(c.slot) } : p;
-    }),
-  };
+  const slots = new Map(cn.places.map((p) => [p.id, p.slot]));
+  const net = { ...s.net, places: s.net.places.map((p) => (slots.has(p.id) ? { ...p, marking: text(slots.get(p.id)!) } : p)) };
   set({ mode: "edit" });
   edit(() => net);
   // A timed net restarts its clocks too: time 0, every enabled transition newly enabled.
@@ -1350,7 +1438,7 @@ export function advanceTime(d?: number) {
   }
   try {
     const nt = timedDelay(ts, delay);
-    set({ sim: [...s.sim.slice(0, s.simIndex + 1), { marking: nt.marking, label: `wait ${fmtTime(delay)} → t=${fmtTime(nt.time)}`, timed: nt }], simIndex: s.simIndex + 1, trailFrom: Math.min(s.trailFrom, s.simIndex) });
+    addStep({ marking: nt.marking, label: `wait ${fmtTime(delay)} → t=${fmtTime(nt.time)}`, timed: nt });
   } catch (e) {
     toast((e as Error).message, "error");
   }

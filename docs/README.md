@@ -19,7 +19,7 @@ All of these pages are also inside the app: **Help > Docs** (F1) shows them with
 | [Getting started](getting-started.md) | Opening Donwinne, the screen at a glance, your first net in five steps, saving, the examples, and using the in-app docs |
 | [Every feature, A to Z](feature-index.md) | One line on every feature: what it does, where to find it and its shortcut |
 | [The editor](editor.md) | The window, menus and palette; drawing and editing nets; subnets; the properties and bottom panels; keyboard shortcuts; touch gestures; phones, tablets and the desktop app |
-| [Net classes](net-classes.md) | What each of the 24 net classes means, the six arc types, markings and expressions, Snoopy-style declarations, and fault trees |
+| [Net classes](net-classes.md) | What each of the 23 net classes means, the six arc types, markings and expressions, Snoopy-style declarations, and fault trees |
 | [Simulation](simulation.md) | The token game, the timed token game, stochastic, continuous, hybrid and fuzzy simulation, plots and unfolding |
 | [Analysis](analysis.md) | The reachability graph, net properties, invariants, siphons and traps, structural properties, and fault tree analysis |
 | [Ambient Petri nets](ambient-petri-nets.md) | Konios's thesis chapter by chapter: APNs, step semantics, the CRG, building blocks, T-APNs, the construction φ, equivalence, verification, and a full walkthrough of the ambient garage |

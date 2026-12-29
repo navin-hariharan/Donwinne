@@ -177,13 +177,16 @@ describe("native and PNML files", () => {
 });
 
 describe("text formats", () => {
-  it("ANDL writes functions and observers, drops modifier arcs and reads them back", () => {
+  it("ANDL writes functions, observers, fixed places and modifier arcs and reads them back", () => {
     const text = exportAndl(enzyme());
     expect(text).toContain("functions:\n  hill(S,K,n) = S^n / (K^n + S^n);\nplaces:");
     expect(text).toContain("observers:\n  place:\n    total = S + P;\n  transition:\n    speed = conv;\n}");
-    expect(text).toContain("    conv\n      : \n      : [S - 1] & [P + 1]\n      : vmax * E * hill(S, K, 2)\n");
+    expect(text).toContain("  E{fix} = 1;");
+    expect(text).toContain("    conv\n      : [E]\n      : [S - 1] & [P + 1]\n      : vmax * E * hill(S, K, 2)\n");
     const { net, warnings } = importAndl(text);
     expect(warnings).toEqual([]);
+    expect(net.places.filter((p) => p.fixed).map((p) => p.name)).toEqual(["E"]);
+    expect(net.arcs.filter((a) => a.kind === "modifier")).toHaveLength(1);
     expect(net.declarations.functions).toEqual(enzyme().declarations.functions);
     expect(net.declarations.observers).toEqual(enzyme().declarations.observers);
     expect(importAndl("spn [x] { functions: double f(double a, int b) = a * b; places: P = f(1, 2); }").net.declarations.functions).toEqual([
@@ -195,10 +198,11 @@ describe("text formats", () => {
     const net = colouredAll();
     net.declarations.colourSets = net.declarations.colourSets.filter((c) => c.type !== "union");
     const text = exportCandl(net);
-    expect(text).toContain("  Bool B = {false,true};");
-    expect(text).toContain('  String S = {"alpha","beta"};');
-    expect(text).toContain("  Int Odd = I[x % 2 = 1];");
-    expect(text).toContain("  Enum A = {red,green};");
+    expect(text).toContain("  B = {false,true};");
+    expect(text).toContain('  S = {"alpha","beta"};');
+    // Conditions of subsets are about variables, and the net has none of the colour set I.
+    expect(text).toMatch(/ {2}Odd = I\[(\w+) % 2 = 1\];[\s\S]* {2}I : \1;/);
+    expect(text).toContain("  A = E[true]; // alias of E");
     expect(text).toContain("colorfunctions:\n  double dbl(Odd x) { 2 * x };");
     expect(text).toContain("observers:\n  place:\n    all = P + Q;");
     expect(() => exportCandl(colouredAll())).toThrow(/CANDL has no union colour sets/);
@@ -211,10 +215,10 @@ describe("text formats", () => {
     const flat = xml.replace(/\s+/g, "");
     expect(flat).toContain('<functionDefinitionid="hill"><mathxmlns="http://www.w3.org/1998/Math/MathML"><lambda><bvar><ci>S</ci></bvar>');
     expect(flat).toContain("<apply><ci>hill</ci><ci>S</ci><ci>K</ci><cn>2</cn></apply>");
-    expect(xml).toContain('<parameter id="total" name="total" constant="false"/>');
+    expect(xml).toContain('<parameter id="total" name="total" units="dimensionless" constant="false"/>');
     expect(flat).toContain('<assignmentRulevariable="total"><mathxmlns="http://www.w3.org/1998/Math/MathML"><apply><plus/><ci>S</ci><ci>P</ci></apply>');
     // A transition observer stands for the reaction's kinetic law.
-    expect(flat).toMatch(/<assignmentRulevariable="speed"><mathxmlns="[^"]+"><apply><times\/><apply><times\/><ci>vmax<\/ci><ci>E<\/ci><\/apply><apply><ci>hill<\/ci>/);
+    expect(flat).toMatch(/<assignmentRulevariable="speed"><mathxmlns="[^"]+"><apply><times\/><ci>vmax<\/ci><ci>E<\/ci><apply><ci>hill<\/ci>/);
   });
 
   it("SBML expands functions whose bodies use model names", () => {

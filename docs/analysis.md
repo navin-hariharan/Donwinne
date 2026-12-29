@@ -37,7 +37,7 @@ The **reachability graph** has one node for each marking that can be reached fro
 
 ![The reachability graph dialog](assets/images/reachability-graph.png)
 
-Open it with **Analyse > Reachability graph…**. The model must have no errors ("Fix the problems in the model first"). Donwinne explores the markings breadth first, firing every enabled transition (and every binding, in coloured nets) with the token game's firing rule. In timed, stochastic and hybrid nets, time and rates are ignored.
+Open it with **Analyse > Reachability graph…**. The model must have no errors ("Fix the problems in the model first"). Donwinne explores the markings breadth first, firing every enabled transition (and every binding, in coloured nets) with the token game's firing rule. In timed, stochastic and hybrid nets, time and rates are ignored; the dialog says so. **Stop** ends a long exploration and shows the part found so far.
 
 | Control or result | Meaning |
 | --- | --- |
@@ -52,7 +52,7 @@ Below the figures, **Graph** and **Table** switch between two views. Graphs of u
 
 **Export** saves the graph as an SVG or PNG picture, a GraphViz DOT file or a CSV table of states (see [Reachability graphs](file-formats.md#reachability-graphs)).
 
-**Click a state** (a box in the graph or a row in the table) to see how it is reached: the dialog closes and the token game starts with the shortest firing sequence from M0 to that state already in its history, so you can step through it with ← and →.
+**Click a state** (a box in the graph or a row in the table) to see how it is reached: the dialog closes and the token game starts with the shortest firing sequence from M0 to that state already in its history, so you can step through it with ← and →. In a timed net a state cannot be replayed, because the graph does not know when each transition fires.
 
 ## Net properties and invariants
 
@@ -62,7 +62,7 @@ Below the figures, **Graph** and **Table** switch between two views. Graphs of u
 
 At the top:
 
-- **Explore up to [100000] states** sets the state space limit (100 to 2,000,000); **Analyse again** reruns the analysis and **Save report** saves it as text.
+- **Explore up to [100000] states** sets the state space limit (100 to 2,000,000); **Analyse again** reruns the analysis and **Save report** saves it as text. The analysis runs in the background: the rest of the app stays usable, and **Stop** ends it at once. The last report is kept when the dialog is closed, so opening it again does not repeat the work.
 - A row of figures: **bounded**, **live**, **deadlock-free** and **reversible** (Yes, No, ? or –), the number of **reachable states** (with + when the exploration stopped at the limit), and the numbers of **P-invariants** and **T-invariants**.
 - Errors that stop parts of the analysis, and a collapsible list "N notes on what the analysis covers" (see the next section).
 - Tabs: **Properties**, **Invariants**, **Siphons and traps**, **Structure** and **Incidence matrix**.
@@ -92,6 +92,8 @@ Arcs other than normal ones are handled as follows:
 - **Marking-dependent weights** are ignored by the structural analysis.
 
 The state space (the behaviour) always uses the real firing rule, with all arc types and capacities.
+
+There are two limits. The parts that work on the incidence matrix are left out, with a note, when the matrix would have more than 5,000,000 entries (for example 2,500 places and 2,000 transitions); the state space is still explored. And no place may hold more than 2,147,483,647 tokens: a state that goes beyond is left open, so the answers that depend on it are Unknown.
 
 ### Behavioural properties
 
@@ -287,7 +289,9 @@ The tree must be valid: one top event, no cycles, and the right number of inputs
 
 A **cut set** is a set of basic events whose joint failure causes the top event; a **minimal cut set** has no smaller cut set inside it. Minimal cut sets show the weak points of a system: a cut set with one event is a single point of failure.
 
-Donwinne first turns the tree into a **binary decision diagram** (BDD) of its top event, then derives the minimal cut sets from the BDD with Rauzy's method, as a zero-suppressed decision diagram (ZDD). The **Minimal cut sets** list shows up to 300 sets; click one to highlight its events on the canvas.
+Donwinne first turns the tree into a **binary decision diagram** (BDD) of its top event, then derives the minimal cut sets from the BDD with Rauzy's method, as a zero-suppressed decision diagram (ZDD). On this diagram the sets can be counted without listing them, so the number shown is exact even for a tree with billions of minimal cut sets. The list shows the 300 smallest sets; click one to highlight its events on the canvas.
+
+A tree whose diagram would have more than 2,000,000 nodes is too large for an exact analysis, and the tab says so.
 
 In the BDD, gates are read as follows:
 
@@ -301,7 +305,7 @@ In the BDD, gates are read as follows:
 | FDEP | each dependent event is replaced by "the event or its trigger" |
 | Priority AND, Spare | read as AND (the order and switching are handled by [Monte Carlo simulation](#dynamic-gates-and-monte-carlo-simulation)) |
 
-Trees with NOT or XOR gates are not coherent (a failure can stop the top event). Their minimal cut sets are the coherent approximation, while the probability below is still exact.
+Trees with NOT or XOR gates are not coherent (a failure can stop the top event). Their minimal cut sets are the coherent approximation: a set says which events must occur, but not which must not. The tab says so. The probability below is still exact.
 
 Minimal **path sets** (sets of events whose working guarantees that the top event does not occur) are computed by the analysis library ([`../packages/ft/src/analysis.ts`](../packages/ft/src/analysis.ts)) but are not shown in the app.
 
@@ -319,7 +323,7 @@ The probability of each basic event at the mission time $t$ is:
 The top event probability is then computed **exactly** on the BDD (by Shannon decomposition), shown as "Exact (BDD)". For repairable trees it is the unavailability at time $t$. Two classic approximations are shown for comparison:
 
 - the **rare-event approximation**: the sum over the minimal cut sets of the product of their event probabilities;
-- the **min-cut upper bound**: $1 - \prod_{C} \left(1 - \prod_{e \in C} p_e\right)$ over the minimal cut sets $C$.
+- the **min-cut upper bound**: $1 - \prod_{C} \left(1 - \prod_{e \in C} p_e\right)$ over the minimal cut sets $C$. It needs every set, so it is given for up to 1,000,000 of them.
 
 ### Importance measures
 
@@ -347,7 +351,7 @@ Priority AND and Spare gates depend on the order of failures, which a BDD cannot
 The simulation runs 20,000 histories with a fixed seed, so results are repeatable. In each history, every basic event alternates between working and failed with exponential failure (λ) and repair (μ) times; events with only a probability are failed from time 0 with that probability. After every event the gates are re-evaluated:
 
 - **Priority AND** is failed when all its inputs are failed and they failed in order from left to right (ties count as in order). After a repair the order is checked again.
-- **Spare** uses cold spares: only the unit in use can fail. When it becomes unavailable, the first available unit (the primary first) is switched in, and the gate fails when no unit is available. Units are not switched back when the primary is repaired.
+- **Spare** uses cold spares: only the unit in use can fail. When it becomes unavailable, the first available unit (the primary first) is switched in, and the gate fails when no unit is available. Units are not switched back when the primary is repaired. Every Spare gate needs units of its own.
 - **FDEP**: a dependent event counts as failed while any of its triggers is failed.
 
 Minimal cut sets and importance measures are still computed on the BDD.
@@ -358,10 +362,11 @@ Minimal cut sets and importance measures are still computed on the BDD.
 
 The construction:
 
-- Every event and gate X gets two places, `X_ok` and `X_failed`, sharing one token, so the net is 1-safe.
+- Every event and gate X gets two places, `X_ok` and `X_failed`, sharing one token.
 - A basic event with a failure rate gets a stochastic transition `X_fail` (rate λ) from `X_ok` to `X_failed`, and `X_repair` (rate μ) back if it has a repair rate. An event with only a probability starts in `X_init` and immediately chooses `X_failed` (weight p) or `X_ok` (weight 1 − p).
 - Gates are immediate transitions that read their inputs' `_ok` and `_failed` places with read arcs and move the gate's token as soon as a failure or repair condition holds. AND, Inhibit, Condition, OR, XOR, NOT and k-of-n are exact.
-- Priority AND uses progress places that record how many inputs failed in order, and a `X_blocked` place when they fail out of order.
+- XOR and k-of-n count their inputs in the places `X_inputs_ok` and `X_inputs_failed`. The net of a tree without these gates is 1-safe.
+- Priority AND remembers, for each input U but the first, whether U failed before the input to its left: a token moves from `X_in_order_U` to `X_early_U`, and back when U is repaired. The gate fails when all its inputs are failed and none of them was early.
 - Spare uses a place `X_use_U` for each unit, marking the unit in use; only the unit in use can fail.
 - FDEP reads each dependent event D through an OR node `D_eff` (D or its trigger).
 

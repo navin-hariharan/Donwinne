@@ -3,7 +3,7 @@
 // continuous transitions. In hybrid nets the stochastic hazard is integrated along with the
 // ODEs (dG/dt = a0(x)) and a stochastic transition fires when G reaches an Exp(1) threshold.
 
-import { EvalEnv, evaluate, firstFiringIndex, num } from "@pns/core";
+import { EvalEnv, evaluate, extent, firstFiringIndex, num } from "@pns/core";
 import { SimArc, SimModel, SimTransition, SimulationError } from "./model";
 import { MersenneTwister } from "./prng";
 import { OdeSolverName, Stepper, makeStepper } from "./ode";
@@ -36,6 +36,15 @@ export interface RunOutput {
 
 const ZERO_TIME_LIMIT = 100_000;
 
+/** Rounds at most in which the outflows of empty places are fitted to their inflows. */
+const MAX_FLOW_ROUNDS = 2_000;
+
+/** An arc between a continuous place and the continuous transition with this index in `Engine.cont`. */
+interface Pipe {
+  i: number;
+  arc: SimArc;
+}
+
 export class Engine {
   readonly n: number;
   readonly G: number;
@@ -62,6 +71,14 @@ export class Engine {
   private readonly yprev: Float64Array;
   private readonly scratch: Float64Array;
   private readonly contActive: Int32Array;
+  /** Speed of each continuous transition (index in `cont`), worked out by `flows`. */
+  private readonly speeds: Float64Array;
+  /** 1 for each continuous transition that takes from an empty place and so waits for its inflow. */
+  private readonly waits: Uint8Array;
+  /** 1 for each place that stays empty because everything that flows in flows out again. */
+  private readonly passing: Uint8Array;
+  /** For each continuous place that is not fixed, the continuous transitions that fill it and those that drain it. */
+  private readonly pipes: { slot: number; into: Pipe[]; out: Pipe[] }[];
   private readonly stepper: Stepper | null;
   private a0Static = 0;
 
@@ -96,10 +113,19 @@ export class Engine {
     this.yt = new Float64Array(nY);
     this.yhi = new Float64Array(nY);
     this.yprev = new Float64Array(nY);
-    this.scratch = new Float64Array(Math.max(1, ...ts.map((t) => t.inputs.length + t.outputs.length)));
+    this.scratch = new Float64Array(Math.max(1, extent(ts.map((t) => t.inputs.length + t.outputs.length))[1]));
     const active: number[] = [];
     for (let s = 0; s < this.n; s++) if (contChanged[s]) active.push(s);
     this.contActive = Int32Array.from(active);
+    this.speeds = new Float64Array(this.cont.length);
+    this.waits = new Uint8Array(this.cont.length);
+    this.passing = new Uint8Array(this.n);
+    const pipes = new Map(active.map((slot) => [slot, { slot, into: [] as Pipe[], out: [] as Pipe[] }]));
+    this.cont.forEach((t, i) => {
+      for (const arc of t.inputs) if (arc.kind === "normal") pipes.get(arc.slot)?.out.push({ i, arc });
+      for (const arc of t.outputs) pipes.get(arc.slot)?.into.push({ i, arc });
+    });
+    this.pipes = [...pipes.values()].filter((p) => p.out.length);
     if (this.cont.length) {
       const act = this.stoch.length ? [...active, this.G] : active;
       this.stepper = makeStepper(cfg.solver, nY, (yy, dy) => this.rhs(yy, dy), Int32Array.from(act), cfg.atol, cfg.rtol);
@@ -146,7 +172,8 @@ export class Engine {
           if (v < w) return false;
           break;
         case "inhibitor":
-          if (w > 0 && v >= w) return false;
+          // A constant weight of 0 has no effect; one that became 0 in this marking blocks.
+          if ((w > 0 || a.dynamic) && v >= w) return false;
           break;
         case "equal":
           if (Math.abs(v - w) > 1e-9) return false;
@@ -157,7 +184,8 @@ export class Engine {
       const cap = this.model.capacity;
       for (const s of t.capacitySlots) {
         let v = x[s];
-        for (const a of t.inputs) if (a.slot === s) v = a.kind === "reset" ? 0 : a.kind === "normal" ? v - this.w(a) : v;
+        for (const a of t.inputs) if (a.slot === s && a.kind === "normal") v -= this.w(a);
+        if (t.inputs.some((a) => a.slot === s && a.kind === "reset")) v = 0;
         for (const a of t.outputs) if (a.slot === s) v += this.w(a);
         if (v > cap[s] + 1e-9) return false;
       }
@@ -165,32 +193,42 @@ export class Engine {
     return true;
   }
 
-  /** Continuous enabling: continuous pre-places must be positive; test arcs act as thresholds. */
-  enabledContinuous(t: SimTransition, x: Float64Array): boolean {
+  /**
+   * Continuous enabling: test arcs act as thresholds, and continuous pre-places must not be empty.
+   * "waiting" means that only empty places are missing, which something may flow into.
+   */
+  private enabledContinuous(t: SimTransition, x: Float64Array): boolean | "waiting" {
     const env = this.model.env;
     env.x = x;
     env.ctx = t;
-    const sc = this.model.slotContinuous;
+    const { slotContinuous, slotFixed } = this.model;
+    let enabled: boolean | "waiting" = true;
     for (const a of t.inputs) {
       if (a.kind === "reset") continue;
       const v = x[a.slot];
       const w = this.w(a);
       switch (a.kind) {
         case "normal":
-          if (sc[a.slot] ? v <= 0 : v < w) return false;
+          if (!slotContinuous[a.slot]) {
+            if (v < w) return false;
+          } else if (v <= 0 && w > 0) {
+            if (slotFixed[a.slot]) return false;
+            enabled = "waiting";
+          }
           break;
         case "read":
           if (v < w) return false;
           break;
         case "inhibitor":
-          if (w > 0 && v >= w) return false;
+          // A constant weight of 0 has no effect; one that became 0 in this marking blocks.
+          if ((w > 0 || a.dynamic) && v >= w) return false;
           break;
         case "equal":
           if (Math.abs(v - w) > 1e-9) return false;
           break;
       }
     }
-    return true;
+    return enabled;
   }
 
   propensity(t: SimTransition, x: Float64Array): number {
@@ -199,22 +237,105 @@ export class Engine {
     return r > 0 && Number.isFinite(r) ? r : r === Infinity ? Number.MAX_VALUE : 0;
   }
 
+  /** The speed of a continuous transition at x. */
   flux(t: SimTransition, x: Float64Array): number {
-    if (!this.enabledContinuous(t, x)) return 0;
-    const r = this.rate(t, x);
-    if (!Number.isFinite(r)) throw new SimulationError(`Rate of ${t.name} is ${r}`, t.id);
-    return r > 0 ? r : 0;
+    return this.flows(x)[this.cont.indexOf(t)];
+  }
+
+  /**
+   * The speeds of all continuous transitions at x (in a buffer that the next call overwrites).
+   *
+   * An empty place passes on what flows into it, and no more: the transitions that take from it are
+   * slowed down by the same factor. This is the limit of switching them on and off whenever the
+   * place holds a little or nothing, which a solver can only follow in endless tiny steps.
+   */
+  private flows(x: Float64Array): Float64Array {
+    const { speeds, waits, passing, cont } = this;
+    let waiting = false;
+    for (let i = 0; i < cont.length; i++) {
+      const t = cont[i];
+      speeds[i] = waits[i] = 0;
+      const enabled = this.enabledContinuous(t, x);
+      if (!enabled) continue;
+      const r = this.rate(t, x);
+      if (!Number.isFinite(r)) throw new SimulationError(`Rate of ${t.name} is ${r}`, t.id);
+      if (!(r > 0)) continue;
+      speeds[i] = r;
+      if (enabled === "waiting") {
+        waits[i] = 1;
+        waiting = true;
+      }
+    }
+    if (!waiting) return speeds;
+    this.model.env.x = x;
+    passing.fill(0);
+    const weight = (p: Pipe) => {
+      this.model.env.ctx = cont[p.i];
+      return this.w(p.arc);
+    };
+    // The empty places something may be taken from, with the weights at x.
+    const empty = this.pipes
+      .filter((p) => x[p.slot] <= 0 && p.out.some(({ i }) => waits[i]))
+      .map((p) => ({
+        slot: p.slot,
+        into: p.into.map((q) => ({ i: q.i, w: weight(q) })).filter((q) => q.w > 0 && speeds[q.i] > 0),
+        out: p.out.map((q) => ({ i: q.i, w: weight(q) })).filter((q) => q.w > 0 && speeds[q.i] > 0),
+      }));
+    // A transition runs if something flows into each empty place it takes from, coming in the end
+    // from a transition that does not wait. (Tokens cannot run round a circle of empty places.)
+    const missing = new Map<number, number>();
+    for (const p of empty) for (const q of p.out) missing.set(q.i, (missing.get(q.i) ?? 0) + 1);
+    const running = new Set<number>();
+    for (let i = 0; i < cont.length; i++) if (speeds[i] > 0 && !waits[i]) running.add(i);
+    const dry = new Set(empty);
+    for (let found = true; found; ) {
+      found = false;
+      for (const p of dry) {
+        if (!p.into.some((q) => running.has(q.i))) continue;
+        dry.delete(p);
+        found = true;
+        for (const q of p.out) {
+          const left = missing.get(q.i)! - 1;
+          missing.set(q.i, left);
+          if (!left) running.add(q.i);
+        }
+      }
+    }
+    for (let i = 0; i < cont.length; i++) if (!running.has(i)) speeds[i] = 0;
+    // Slow down the outflow of each empty place to its inflow, until no place needs it any more.
+    const inflow = (p: (typeof empty)[number]) => p.into.reduce((s, q) => s + q.w * speeds[q.i], 0);
+    const outflow = (p: (typeof empty)[number]) => p.out.reduce((s, q) => s + q.w * speeds[q.i], 0);
+    for (let round = 0, change = 1; change > 1e-13 && round < MAX_FLOW_ROUNDS; round++) {
+      change = 0;
+      for (const p of empty) {
+        const [a, b] = [inflow(p), outflow(p)];
+        if (b <= a) continue;
+        for (const i of new Set(p.out.map((q) => q.i))) speeds[i] *= a / b;
+        change = Math.max(change, 1 - a / b);
+      }
+    }
+    for (const p of empty) {
+      const [a, b] = [inflow(p), outflow(p)];
+      if (Math.abs(a - b) <= 1e-9 * a) passing[p.slot] = 1;
+    }
+    return speeds;
   }
 
   private rhs(yy: Float64Array, dy: Float64Array): void {
     dy.fill(0);
     const fx = this.model.slotFixed;
-    for (const t of this.cont) {
-      const v = this.flux(t, yy);
+    this.passing.fill(0);
+    const speeds = this.flows(yy);
+    const env = this.model.env;
+    for (let i = 0; i < this.cont.length; i++) {
+      const v = speeds[i];
       if (v === 0) continue;
+      const t = this.cont[i];
+      env.ctx = t;
       for (const a of t.inputs) if (a.kind === "normal" && !fx[a.slot]) dy[a.slot] -= this.w(a) * v;
       for (const a of t.outputs) if (!fx[a.slot]) dy[a.slot] += this.w(a) * v;
     }
+    for (const p of this.pipes) if (this.passing[p.slot]) dy[p.slot] = 0;
     if (this.stoch.length) {
       let a0 = this.a0Static;
       for (const t of this.stochCont) a0 += this.propensity(t, yy);
@@ -286,6 +407,21 @@ export class Engine {
       } else if (en === Number.isNaN(this.timers[t.index])) return true;
     }
     return false;
+  }
+
+  /**
+   * One step of size h from the current y into y1. Returns the scaled error. A step that is too long
+   * can try amounts at which a rate overflows or is not defined, although it is fine at every amount
+   * the net really has. An adaptive solver then has to take a shorter step.
+   */
+  private tryStep(h: number, adaptive: boolean): number {
+    try {
+      return this.stepper!.step(this.y, h, this.y1);
+    } catch (e) {
+      if (!adaptive || !(e instanceof SimulationError)) throw e;
+      this.flows(this.y); // throws again if the rate has no value at the start of the step either
+      return Infinity;
+    }
   }
 
   /**
@@ -372,7 +508,8 @@ export class Engine {
     };
     const record = (i: number) => {
       for (let s = 0; s < this.n; s++) slots[s][i] = y[s];
-      for (const t of this.cont) trans[t.index][i] = this.flux(t, y);
+      const speeds = this.flows(y);
+      this.cont.forEach((t, j) => (trans[t.index][i] = speeds[j]));
     };
 
     main: while (true) {
@@ -472,7 +609,7 @@ export class Engine {
           break;
         }
         const h = Math.min(hCur, left);
-        const err = stepper.step(y, h, y1);
+        const err = this.tryStep(h, adaptive);
         steps++;
         if (adaptive && !(err <= 1)) {
           hCur = h * (Number.isFinite(err) ? Math.max(0.1, 0.9 * Math.pow(err, -stepper.exponent)) : 0.1);
@@ -480,40 +617,49 @@ export class Engine {
             throw new SimulationError(`Step size too small at time ${now}; the system may be stiff (try the rosenbrock solver)`);
           continue;
         }
-        if (this.stoch.length && y1[G] >= xi) {
-          now += this.locate(h, xi);
-          this.clamp();
-          this.refreshCont();
+        // The step may hold several events; it ends at the first of them.
+        const tPrev = now;
+        let hDone = h;
+        this.yprev.set(y);
+        let stochastic = this.stoch.length > 0 && y1[G] >= xi;
+        if (stochastic) {
+          hDone = this.locate(h, xi);
+          now = tPrev + hDone;
+        } else {
+          y.set(y1);
+          now = h === left ? tStop : now + h;
+        }
+        // A place driven below zero: end the step where it reaches zero instead of clamping the
+        // overshoot away, which would create mass (the flow's output already received it).
+        if (this.negative()) {
+          const s = this.locateZero(hDone, tPrev);
+          if (s < hDone) {
+            hDone = s;
+            now = tPrev + s;
+            stochastic = false;
+          }
+        }
+        this.clamp();
+        if (adaptive && !stochastic) hCur = h * (err > 0 ? Math.min(5, Math.max(0.2, 0.9 * Math.pow(err, -stepper.exponent))) : 5);
+        const changed = this.watch.length > 0 && this.discreteChanged();
+        if (changed) {
+          // Move back to where the change happened, so the discrete event fires on time.
+          const s = this.locateChange(hDone, tPrev);
+          if (s < hDone) {
+            now = tPrev + s;
+            stochastic = false;
+          }
+        }
+        if (!changed && !stochastic) continue;
+        this.refreshCont();
+        if (stochastic) {
           let a0 = 0;
           for (const t of this.stoch) a0 += this.props[t.index];
           if (a0 > 0) this.stochasticEvent(rng, a0, fireDiscrete);
           xi = rng.exp1();
           y[G] = 0;
-          continue main;
         }
-        const tPrev = now;
-        this.yprev.set(y);
-        y.set(y1);
-        now = h === left ? tStop : now + h;
-        let hDone = h;
-        // A place driven below zero: end the step where it reaches zero instead of clamping the
-        // overshoot away, which would create mass (the flow's output already received it).
-        if (this.negative()) {
-          const s = this.locateZero(h, tPrev);
-          if (s < h) {
-            now = tPrev + s;
-            hDone = s;
-          }
-        }
-        this.clamp();
-        if (adaptive) hCur = h * (err > 0 ? Math.min(5, Math.max(0.2, 0.9 * Math.pow(err, -stepper.exponent))) : 5);
-        if (this.watch.length && this.discreteChanged()) {
-          // Move back to where the change happened, so the discrete event fires on time.
-          const s = this.locateChange(hDone, tPrev);
-          if (s < hDone) now = tPrev + s;
-          this.refreshCont();
-          continue main;
-        }
+        continue main;
       }
       if (this.stochCont.length) this.refreshCont();
     }
@@ -547,7 +693,7 @@ export class Engine {
         const t = byName.get(name);
         if (!t) return env.lookup(name);
         if (t.kind === "stochastic") return this.propensity(t, x);
-        if (t.kind === "continuous") return this.flux(t, x);
+        // Recorded: the flux of a continuous transition, the firings of the others.
         return trans[t.index][point];
       },
       call: (name, args) => env.call(name, args),

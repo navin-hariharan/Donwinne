@@ -185,14 +185,20 @@ See [Ambient Petri nets](ambient-petri-nets.md).
 
 ### Which files can Donwinne open?
 
-**File > Open…** opens Donwinne and PNML files; **File > Import…** also reads Snoopy files of every
-class, ANDL, CANDL and DNF fault trees. You can also drop a file on the window. See
+**File > Open…** opens Donwinne files, Snoopy files of every class, PNML, ANDL, CANDL and DNF fault
+trees. You can also drop a file on the window. See
 [Files and formats](file-formats.md).
 
 ### An export is greyed out
 
 The format cannot hold this net, and the menu says why underneath, for example "LoLA has no inhibitor
 arcs". Choose a format that can, such as Snoopy or PNML.
+
+### A message after an export says "with N remarks"
+
+The file is written, but it does not hold everything that is in the model: LoLA has no rates, for example.
+Click the message to read what is missing. The same message appears after an import when something could
+not be read exactly. See [File formats](file-formats.md).
 
 ### Where did my model go?
 
@@ -231,8 +237,10 @@ No. Donwinne runs entirely in your browser or desktop app; nothing is sent to a 
 
 - Not yet supported from Snoopy: lookup tables, the Snoopy steering server (S4), and decision diagram
   (MTBDD) based analysis.
-- Snoopy import was checked against real place/transition, continuous and hybrid files; the other
-  classes follow Snoopy's source code.
+- Snoopy import was checked against real place/transition, stochastic, continuous, hybrid and coloured
+  files. Music and freestyle nets follow Snoopy's source code only.
+- Constants with several sets of values are read from Snoopy and ANDL files with the active (or first) set
+  only.
 - State spaces are explored explicitly. Very large nets stop at the state limit and report Unknown where
   a verdict could change; slicing and stubborn sets push that limit much further.
 - Slicing and stubborn sets apply to the discrete behaviour (they ignore time and rates). Modulo nets

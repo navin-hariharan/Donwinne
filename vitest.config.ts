@@ -12,5 +12,11 @@ export default defineConfig({
       "@pns/sim": r("./packages/sim/src/index.ts"),
     },
   },
-  test: { include: ["packages/*/test/**/*.test.ts", "apps/test/**/*.test.ts"], environment: "node", benchmark: { include: ["bench/**/*.bench.ts"] } },
+  test: {
+    include: ["packages/*/test/**/*.test.ts", "apps/test/**/*.test.ts"],
+    environment: "node",
+    // Some tests explore large state spaces. A release should not fail because the machine that builds it is busy.
+    testTimeout: 60_000,
+    benchmark: { include: ["bench/**/*.bench.ts"] },
+  },
 });

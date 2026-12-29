@@ -2,15 +2,16 @@ import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { NET_CLASS_LABELS, Net, NetClass, dualNet, isColoured, isFaultTree, reverseNet, timeBase } from "@pns/core";
 import * as io from "@pns/io";
-import { exportPnml, importPnmlWithWarnings, parseNet, serializeNet } from "@pns/io";
+import { importPnmlWithWarnings, parseNet, serializeNet, xmlSafe } from "@pns/io";
 import { exportDnf, importDnf } from "@pns/ft";
 import { unfold } from "@pns/sim";
 import { autoLayout } from "./layout";
 import { EXPORT_PALETTE, NetDrawing } from "./NetDrawing";
 import { netBounds, pageView } from "./geometry";
-import { RecentFile, classOffered, compiled, currentMarking, forgetRecent, loadNet, markSaved, newNet, recentText, rememberFile, toast, useStore } from "./store";
-import { FileFilter, desktop } from "./platform";
-import { WATERMARK, WATERMARK_HEIGHT, markPng, markText, svgWatermark } from "./watermark";
+import { RecentFile, classOffered, compiled, currentMarking, forgetRecent, loadNet, markSaved, newNet, recentText, rememberFile, toast, toastWithNotes, useStore } from "./store";
+import { DesktopBridge, FileFilter, desktop } from "./platform";
+import { tikzPicture } from "./tikz";
+import { WATERMARK_HEIGHT, markPng, markText, svgWatermark } from "./watermark";
 
 const NET_FILTER: FileFilter[] = [{ name: "Donwinne model", extensions: ["pns.json", "json"] }];
 const PNML_FILTER: FileFilter[] = [{ name: "PNML", extensions: ["pnml", "xml"] }];
@@ -18,9 +19,27 @@ const PNML_FILTER: FileFilter[] = [{ name: "PNML", extensions: ["pnml", "xml"] }
 const IMPORT_EXTS = ["pns.json", "json", "pnml", "xml", "andl", "candl", "dnf", "txt", ...io.SNOOPY_EXTENSIONS];
 const MODELS_FILTER: FileFilter[] = [{ name: "Models", extensions: IMPORT_EXTS }];
 
-function baseName(name: string | null, fallback: string): string {
-  return (name ?? fallback).replace(/\.pns\.json$|\.json$|\.pnml$|\.xml$/i, "");
+/** The name of a file without its extension. */
+function baseName(name: string): string {
+  return name.replace(/\.pns\.json$|\.dnf\.txt$|\.[a-z_]+$/i, "");
 }
+
+/** A name for a new file, without the letters that Windows, macOS or Linux do not take in one. */
+export function fileNameFor(title: string | undefined, ending: string, fallback = "net"): string {
+  const name = (title ?? "").replace(/[\\/:*?"<>|\u0000-\u001f]+/g, "-").slice(0, 100).replace(/^[\s.-]+|[\s.-]+$/g, "");
+  return (name || fallback) + ending;
+}
+
+/** The same for a file made from the open model: named after its file, or else after the net. */
+function modelFileName(ending: string): string {
+  const { fileName, net } = useStore.getState();
+  return fileNameFor(fileName ? baseName(fileName) : net.name, ending);
+}
+
+/** What went wrong, without the words that the desktop shell puts in front. */
+const reason = (e: unknown) => (e as Error).message.replace(/^Error invoking remote method '[^']*': (?:\w*Error: )?/, "");
+
+const cancelled = (e: unknown) => (e as Error).name === "AbortError";
 
 function confirmDiscard(): boolean {
   return !useStore.getState().dirty || window.confirm("Discard unsaved changes?");
@@ -67,8 +86,7 @@ export function cmdNew(netClass: NetClass) {
 
 export function cmdOpenExample(net: Net) {
   if (!confirmDiscard()) return;
-  // structuredClone arrived in Safari 15.4; a net is plain JSON, so older browsers copy it through JSON.
-  loadNet(typeof structuredClone === "function" ? structuredClone(net) : (JSON.parse(JSON.stringify(net)) as Net), null);
+  loadNet(structuredClone(net), null);
 }
 
 export function openText(text: string, name: string, path: string | null = null, handle: unknown = null) {
@@ -81,21 +99,35 @@ export function openText(text: string, name: string, path: string | null = null,
     } else {
       loadNet(net, null, null);
       useStore.setState({ dirty: true });
-      toast(warnings.length ? `Imported ${name} with ${warnings.length} warning(s): ${warnings[0]}` : `Imported ${name}`);
+      toastWithNotes(`Imported ${name}`, `Remarks on ${name}`, warnings);
     }
   } catch (e) {
     toast(`Could not open ${name}: ${(e as Error).message}`, "error");
   }
 }
 
+/** Open a file that was picked or dropped in the browser. */
+export async function openFile(file: File, handle: unknown = null) {
+  try {
+    openText(io.decodeText(new Uint8Array(await file.arrayBuffer())), file.name, null, handle);
+  } catch (e) {
+    toast(`Could not read ${file.name}: ${reason(e)}`, "error");
+  }
+}
+
+async function openWith(d: DesktopBridge, filters: FileFilter[]) {
+  try {
+    const f = await d.openFile(filters);
+    if (f) openText(f.content, f.name, f.path);
+  } catch (e) {
+    toast(`Could not open the file: ${reason(e)}`, "error");
+  }
+}
+
 export async function cmdOpen() {
   if (!confirmDiscard()) return;
   const d = desktop();
-  if (d) {
-    const f = await d.openFile([...MODELS_FILTER, ...NET_FILTER, ...PNML_FILTER]);
-    if (f) openText(f.content, f.name, f.path);
-    return;
-  }
+  if (d) return openWith(d, [...MODELS_FILTER, ...NET_FILTER, ...PNML_FILTER]);
   if (fsApi) {
     try {
       // The picker wants single-part extensions; .json already covers .pns.json.
@@ -103,15 +135,14 @@ export async function cmdOpen() {
       const [h] = await (window as unknown as { showOpenFilePicker(o: unknown): Promise<FsHandle[]> }).showOpenFilePicker({
         types: [{ description: "Petri net or fault tree", accept: { "application/octet-stream": exts } }],
       });
-      const file = await h.getFile();
-      openText(await file.text(), file.name, null, file.name.endsWith(".json") ? h : null);
-    } catch {
-      /* cancelled */
+      await openFile(await h.getFile(), h.name.endsWith(".json") ? h : null);
+    } catch (e) {
+      if (!cancelled(e)) toast(`Could not open the file: ${reason(e)}`, "error");
     }
     return;
   }
   const file = await pickFile(IMPORT_EXTS.map((e) => `.${e}`).join(","));
-  if (file) openText(await file.text(), file.name);
+  if (file) await openFile(file);
 }
 
 /**
@@ -132,31 +163,26 @@ export function cmdOpenRecent(r: RecentFile) {
 export async function cmdImportPnml() {
   if (!confirmDiscard()) return;
   const d = desktop();
-  if (d) {
-    const f = await d.openFile(PNML_FILTER);
-    if (f) openText(f.content, f.name);
-    return;
-  }
+  if (d) return openWith(d, PNML_FILTER);
   const file = await pickFile(".pnml,.xml");
-  if (file) openText(await file.text(), file.name);
+  if (file) await openFile(file);
 }
 
 export async function cmdSave(saveAs = false) {
   const s = useStore.getState();
   const content = serializeNet(s.net);
-  const suggested = `${baseName(s.fileName, s.net.name || "net")}.pns.json`;
-  const d = desktop();
-  if (d) {
-    const r = await d.saveFile(saveAs ? null : s.filePath, content, suggested, NET_FILTER);
-    if (r) {
-      markSaved(r.name, r.path);
-      rememberFile(r.name, content);
-      toast(`Saved ${r.name}`);
-    }
-    return;
-  }
-  if (fsApi) {
-    try {
+  const suggested = modelFileName(".pns.json");
+  const saved = (name: string, path: string | null, handle: unknown = null) => {
+    markSaved(name, path, handle, s);
+    rememberFile(name, content);
+    toast(`Saved ${name}`);
+  };
+  try {
+    const d = desktop();
+    if (d) {
+      const r = await d.saveFile(saveAs ? null : s.filePath, content, suggested, NET_FILTER);
+      if (r) saved(r.name, r.path);
+    } else if (fsApi) {
       let h = (saveAs ? null : (s.fileHandle as FsHandle | null)) ?? null;
       if (!h) {
         h = await (window as unknown as { showSaveFilePicker(o: unknown): Promise<FsHandle> }).showSaveFilePicker({
@@ -167,35 +193,22 @@ export async function cmdSave(saveAs = false) {
       const w = await h.createWritable();
       await w.write(content);
       await w.close();
-      markSaved(h.name, null, h);
-      rememberFile(h.name, content);
-      toast(`Saved ${h.name}`);
-    } catch (e) {
-      if ((e as Error).name !== "AbortError") toast(`Could not save: ${(e as Error).message}`, "error");
+      saved(h.name, null, h);
+    } else {
+      download(suggested, content, "application/json");
+      saved(suggested, null);
     }
-    return;
-  }
-  download(suggested, content, "application/json");
-  markSaved(suggested, null);
-  rememberFile(suggested, content);
-}
-
-export async function exportData(name: string, data: string | Uint8Array, type: string, filters: FileFilter[]) {
-  const d = desktop();
-  if (d) {
-    if (await d.exportFile(name, data, filters)) toast(`Exported ${name}`);
-    return;
-  }
-  download(name, data as BlobPart, type);
-}
-
-export async function cmdExportPnml() {
-  const s = useStore.getState();
-  try {
-    await exportData(`${baseName(s.fileName, s.net.name || "net")}.pnml`, markText("pnml", exportPnml(s.net)), "application/xml", PNML_FILTER);
   } catch (e) {
-    toast(`Could not export PNML: ${(e as Error).message}`, "error");
+    if (!cancelled(e)) toast(`Could not save: ${reason(e)}`, "error");
   }
+}
+
+/** Hand a file to the user. Says so in the desktop app, where nothing else does; `notes` tell what it lacks. */
+export async function exportData(name: string, data: string | Uint8Array, type: string, filters: FileFilter[], notes: string[] = []) {
+  const d = desktop();
+  if (!d) download(name, data as BlobPart, type);
+  else if (!(await d.exportFile(name, data, filters))) return;
+  if (d || notes.length) toastWithNotes(`Exported ${name}`, `What ${name} does not hold`, notes);
 }
 
 /** Standalone SVG of the net, with the simulation marking if one is showing. */
@@ -209,31 +222,27 @@ function netSvg(full: Net, page: string | null = useStore.getState().page): stri
   );
   // The watermark goes in a strip below the drawing, so it never covers part of the net.
   const h = b.h + WATERMARK_HEIGHT;
-  return (
+  return xmlSafe(
     `<?xml version="1.0" encoding="UTF-8"?>\n` +
-    `<svg xmlns="http://www.w3.org/2000/svg" width="${Math.ceil(b.w)}" height="${Math.ceil(h)}" viewBox="${b.x} ${b.y} ${b.w} ${h}">` +
-    `<rect x="${b.x}" y="${b.y}" width="${b.w}" height="${h}" fill="#ffffff"/>${body}${svgWatermark(b.x, b.y, b.w, b.h)}</svg>`
+      `<svg xmlns="http://www.w3.org/2000/svg" width="${Math.ceil(b.w)}" height="${Math.ceil(h)}" viewBox="${b.x} ${b.y} ${b.w} ${h}">` +
+      `<rect x="${b.x}" y="${b.y}" width="${b.w}" height="${h}" fill="#ffffff"/>${body}${svgWatermark(b.x, b.y, b.w, b.h)}</svg>`,
   );
 }
 
-export async function cmdExportSvg() {
-  const s = useStore.getState();
-  await exportData(`${baseName(s.fileName, s.net.name || "net")}.svg`, netSvg(s.net), "image/svg+xml", [{ name: "SVG image", extensions: ["svg"] }]);
+function netPng(net: Net): Promise<Uint8Array> {
+  const b = netBounds(pageView(net, useStore.getState().page).net, 24);
+  return svgToPng(netSvg(net), b.w, b.h + WATERMARK_HEIGHT);
 }
 
-export async function cmdExportPng(scale = 2) {
-  const s = useStore.getState();
-  const nb = netBounds(pageView(s.net, s.page).net, 24);
-  try {
-    const bytes = await svgToPng(netSvg(s.net), nb.w, nb.h + WATERMARK_HEIGHT, scale);
-    await exportData(`${baseName(s.fileName, s.net.name || "net")}.png`, bytes, "image/png", [{ name: "PNG image", extensions: ["png"] }]);
-  } catch (e) {
-    toast((e as Error).message, "error");
-  }
-}
+/** A side and an area in pixels that every browser on a computer can draw. */
+const MOST_SIDE = 16000;
+const MOST_PIXELS = 2 ** 26;
 
-/** Render a standalone SVG of size w × h to PNG bytes, `scale` pixels per unit, with the watermark metadata. */
-export async function svgToPng(svg: string, w: number, h: number, scale = 2): Promise<Uint8Array> {
+/**
+ * Render a standalone SVG of size w × h to PNG bytes with the watermark metadata, at two pixels per
+ * unit, or fewer where the picture would get too large.
+ */
+export async function svgToPng(svg: string, w: number, h: number): Promise<Uint8Array> {
   const img = new Image();
   const url = URL.createObjectURL(new Blob([svg], { type: "image/svg+xml" }));
   try {
@@ -243,11 +252,15 @@ export async function svgToPng(svg: string, w: number, h: number, scale = 2): Pr
       img.src = url;
     });
     const canvas = document.createElement("canvas");
-    canvas.width = Math.ceil(w * scale);
-    canvas.height = Math.ceil(h * scale);
-    const ctx = canvas.getContext("2d")!;
-    ctx.scale(scale, scale);
-    ctx.drawImage(img, 0, 0, w, h);
+    for (let scale = Math.min(2, MOST_SIDE / Math.max(w, h), Math.sqrt(MOST_PIXELS / (w * h))); ; scale /= 2) {
+      canvas.width = Math.ceil(w * scale);
+      canvas.height = Math.ceil(h * scale);
+      const ctx = canvas.getContext("2d")!;
+      ctx.scale(scale, scale);
+      ctx.drawImage(img, 0, 0, w, h);
+      // Phones hold smaller pictures than that and leave a larger one empty. Ours have a white ground.
+      if (canvas.width * canvas.height <= 2 ** 22 || ctx.getImageData(0, 0, 1, 1).data[3]) break;
+    }
     const blob: Blob = await new Promise((res, rej) => canvas.toBlob((x) => (x ? res(x) : rej(new Error("PNG encoding failed"))), "image/png"));
     return markPng(new Uint8Array(await blob.arrayBuffer()));
   } finally {
@@ -267,9 +280,14 @@ interface ExportFormat {
   ext: (net: Net) => string;
   type: string;
   applies: (c: NetClass) => boolean;
-  run: (net: Net) => string | Promise<string | Uint8Array> | null;
-  /** What the format leaves out of this net, shown to the user after exporting. */
-  warnings?: (net: Net) => string[];
+  /** Write the net; `warn` is told what the format leaves out of it, which the user reads after exporting. */
+  run: (net: Net, warn: io.Warn) => string | Promise<Uint8Array>;
+}
+
+function snoopyFile(net: Net, warn: io.Warn): string {
+  const { xml, warnings } = io.exportSnoopyWithWarnings(net);
+  warnings.forEach(warn);
+  return xml;
 }
 
 const petri = (c: NetClass) => !isFaultTree(c) && c !== "freestyle";
@@ -277,44 +295,48 @@ const plain = (c: NetClass) => petri(c) && !isColoured(c);
 const discrete = (c: NetClass) => ["pt", "xpt", "timed", "stochastic", "music"].includes(c);
 
 export const EXPORT_FORMATS: ExportFormat[] = [
-  { id: "snoopy", label: "Snoopy file", ext: (n) => snoopyExtension(n), type: "application/xml", applies: () => true, run: (n) => io.exportSnoopy(n), warnings: (n) => io.exportSnoopyWithWarnings(n).warnings },
-  { id: "pnml", label: "PNML", ext: () => "pnml", type: "application/xml", applies: petri, run: (n) => exportPnml(n) },
-  { id: "andl", label: "ANDL (Charlie, Marcie, Spike)", ext: () => "andl", type: "text/plain", applies: plain, run: (n) => io.exportAndl(n) },
-  { id: "candl", label: "CANDL (coloured ANDL)", ext: () => "candl", type: "text/plain", applies: isColoured, run: (n) => io.exportCandl(n) },
-  { id: "lola", label: "LoLA", ext: () => "lola", type: "text/plain", applies: discrete, run: (n) => io.exportLola(n) },
-  { id: "tina", label: "TINA (.net)", ext: () => "net", type: "text/plain", applies: discrete, run: (n) => io.exportTina(n) },
-  { id: "ina", label: "INA (.pnt)", ext: () => "pnt", type: "text/plain", applies: discrete, run: (n) => io.exportIna(n) },
-  { id: "maria", label: "Maria (.pn)", ext: () => "pn", type: "text/plain", applies: discrete, run: (n) => io.exportMaria(n) },
-  { id: "pep", label: "PEP low-level net (.ll_net)", ext: () => "ll_net", type: "text/plain", applies: discrete, run: (n) => io.exportPep(n) },
-  { id: "mckit", label: "MC-Kit (PEP net, 1-safe)", ext: () => "ll_net", type: "text/plain", applies: discrete, run: (n) => io.exportMcKit(n) },
-  { id: "prod", label: "PROD (.net)", ext: () => "net", type: "text/plain", applies: discrete, run: (n) => io.exportProd(n) },
-  { id: "apnn", label: "APNN", ext: () => "apnn", type: "text/plain", applies: discrete, run: (n) => io.exportApnn(n) },
-  { id: "prism", label: "PRISM model", ext: () => "sm", type: "text/plain", applies: (c) => c === "stochastic", run: (n) => io.exportPrism(n) },
-  { id: "sbml23", label: "SBML Level 2 Version 3", ext: () => "sbml", type: "application/xml", applies: (c) => plain(c) && !!timeBase(c), run: (n) => io.exportSbml(n, { version: 3 }) },
-  { id: "sbml", label: "SBML Level 2 Version 4", ext: () => "sbml", type: "application/xml", applies: (c) => plain(c) && !!timeBase(c), run: (n) => io.exportSbml(n) },
+  { id: "snoopy", label: "Snoopy file", ext: (n) => snoopyExtension(n), type: "application/xml", applies: () => true, run: snoopyFile },
+  { id: "pnml", label: "PNML", ext: () => "pnml", type: "application/xml", applies: petri, run: io.exportPnml },
+  { id: "andl", label: "ANDL (Charlie, Marcie, Spike)", ext: () => "andl", type: "text/plain", applies: plain, run: io.exportAndl },
+  { id: "candl", label: "CANDL (coloured ANDL)", ext: () => "candl", type: "text/plain", applies: isColoured, run: io.exportCandl },
+  { id: "lola", label: "LoLA", ext: () => "lola", type: "text/plain", applies: discrete, run: io.exportLola },
+  { id: "tina", label: "TINA (.net)", ext: () => "net", type: "text/plain", applies: discrete, run: io.exportTina },
+  { id: "ina", label: "INA (.pnt)", ext: () => "pnt", type: "text/plain", applies: discrete, run: io.exportIna },
+  { id: "maria", label: "Maria (.pn)", ext: () => "pn", type: "text/plain", applies: discrete, run: io.exportMaria },
+  { id: "pep", label: "PEP low-level net (.ll_net)", ext: () => "ll_net", type: "text/plain", applies: discrete, run: io.exportPep },
+  { id: "mckit", label: "MC-Kit (PEP net, 1-safe)", ext: () => "ll_net", type: "text/plain", applies: discrete, run: io.exportMcKit },
+  { id: "prod", label: "PROD (.net)", ext: () => "net", type: "text/plain", applies: discrete, run: io.exportProd },
+  { id: "apnn", label: "APNN", ext: () => "apnn", type: "text/plain", applies: discrete, run: io.exportApnn },
+  { id: "prism", label: "PRISM model", ext: () => "sm", type: "text/plain", applies: (c) => c === "stochastic", run: (n, warn) => io.exportPrism(n, { warn }) },
+  { id: "sbml23", label: "SBML Level 2 Version 3", ext: () => "sbml", type: "application/xml", applies: (c) => plain(c) && !!timeBase(c), run: (n, warn) => io.exportSbml(n, { version: 3, warn }) },
+  { id: "sbml", label: "SBML Level 2 Version 4", ext: () => "sbml", type: "application/xml", applies: (c) => plain(c) && !!timeBase(c), run: (n, warn) => io.exportSbml(n, { warn }) },
   { id: "csv", label: "Declarations as CSV", ext: () => "csv", type: "text/csv", applies: petri, run: (n) => io.exportCsvDeclarations(n) },
-  { id: "dnf", label: "Minimal cut sets (DNF)", ext: () => "dnf.txt", type: "text/plain", applies: isFaultTree, run: (n) => exportDnf(n) },
+  { id: "dnf", label: "Minimal cut sets (DNF)", ext: () => "dnf.txt", type: "text/plain", applies: isFaultTree, run: (n, warn) => exportDnf(n, warn) },
   { id: "tikz", label: "LaTeX (TikZ picture)", ext: () => "tex", type: "text/x-tex", applies: () => true, run: (n) => netTikz(n) },
   { id: "svg", label: "SVG image", ext: () => "svg", type: "image/svg+xml", applies: () => true, run: (n) => netSvg(n) },
-  { id: "png", label: "PNG image", ext: () => "png", type: "image/png", applies: () => true, run: () => null },
+  { id: "png", label: "PNG image", ext: () => "png", type: "image/png", applies: () => true, run: netPng },
 ];
 
 const dryRuns = new WeakMap<Net, Map<string, string | null>>();
 
+/** Above so many nodes and arcs a menu that tries every export would open too slowly. */
+const MOST_TRIED = 5000;
+
 /**
  * Why a format can't hold this net, found by trying the export (formats raise an error naming what they
- * can't express). null = it exports fine. Image formats always work and aren't tried.
+ * can't express). null = it exports fine. Image formats always work and aren't tried, and neither are
+ * very large nets, where the export itself says what is wrong.
  */
 export function exportProblem(id: string, net: Net): string | null {
   if (id === "png" || id === "svg" || id === "tikz") return null;
+  if (net.places.length + net.transitions.length + net.arcs.length > MOST_TRIED) return null;
   let m = dryRuns.get(net);
   if (!m) dryRuns.set(net, (m = new Map()));
   if (m.has(id)) return m.get(id)!;
   const f = EXPORT_FORMATS.find((x) => x.id === id);
   let problem: string | null = null;
   try {
-    const r = f?.run(net);
-    if (r && typeof (r as Promise<unknown>).then === "function") (r as Promise<unknown>).catch(() => undefined);
+    void f?.run(net, () => undefined);
   } catch (e) {
     problem = (e as Error).message;
   }
@@ -323,20 +345,17 @@ export function exportProblem(id: string, net: Net): string | null {
 }
 
 export async function cmdExport(id: string) {
-  if (id === "png") return cmdExportPng();
   const f = EXPORT_FORMATS.find((x) => x.id === id);
   if (!f) return;
-  const s = useStore.getState();
+  const { net } = useStore.getState();
+  const ext = f.ext(net);
+  const notes = new Set<string>();
   try {
-    const raw = await f.run(s.net);
-    if (raw === null) return;
+    const raw = await f.run(net, (note) => notes.add(note));
     const data = typeof raw === "string" ? markText(f.id, raw) : raw;
-    const name = `${baseName(s.fileName, s.net.name || "net")}.${f.ext(s.net)}`;
-    await exportData(name, data, f.type, [{ name: f.label, extensions: [f.ext(s.net).split(".").pop()!] }]);
-    const w = f.warnings?.(s.net) ?? [];
-    if (w.length) toast(`Exported ${f.label} without ${w.length === 1 ? "one detail" : `${w.length} details`} it cannot hold: ${w[0]}${w.length > 1 ? " (and more)" : ""}`, "error");
+    await exportData(modelFileName(`.${ext}`), data, f.type, [{ name: f.label, extensions: [ext.split(".").pop()!] }], [...notes]);
   } catch (e) {
-    toast(`Could not export ${f.label}: ${(e as Error).message}`, "error");
+    toast(`Could not export ${f.label}: ${reason(e)}`, "error");
   }
 }
 
@@ -344,29 +363,29 @@ export async function cmdExport(id: string) {
 export async function cmdImport() {
   if (!confirmDiscard()) return;
   const d = desktop();
-  if (d) {
-    const f = await d.openFile(MODELS_FILTER);
-    if (f) openText(f.content, f.name, f.path);
-    return;
-  }
+  if (d) return openWith(d, MODELS_FILTER);
   const file = await pickFile(IMPORT_EXTS.map((e) => `.${e}`).join(","));
-  if (file) openText(await file.text(), file.name);
+  if (file) await openFile(file);
+}
+
+/** The name of the first element of an XML text, behind its declaration, comments and document type. */
+function rootElement(xml: string): string {
+  const other = /\s+|<\?[\s\S]*?\?>|<!--[\s\S]*?-->|<![^>]*>/y;
+  let at = 0;
+  while (other.test(xml)) at = other.lastIndex;
+  return /^<([\w.:-]*)/.exec(xml.slice(at, at + 100))?.[1] ?? "";
 }
 
 /** Turn imported text into a net, whatever its format. Returns warnings. */
 export function importAny(text: string, name: string): { net: Net; warnings: string[]; native: boolean } {
   const trimmed = text.trimStart();
-  if (trimmed.startsWith("{")) return { net: parseNet(text), warnings: [], native: true };
+  if (trimmed.startsWith("{")) return { net: parseNet(trimmed), warnings: [], native: true };
   if (trimmed.startsWith("<")) {
-    if (/<Snoopy[\s>]/i.test(trimmed.slice(0, 2000)) || /^<\?xml[^>]*>\s*(<!--[\s\S]*?-->\s*)*<Snoopy/i.test(trimmed)) {
-      const r = io.importSnoopy(text, undefined, { name: baseName(name, "net").replace(/\.[a-z]+$/i, "") });
-      return { net: r.net, warnings: r.warnings, native: false };
-    }
-    const { net, warnings } = importPnmlWithWarnings(text);
+    const { net, warnings } = /^snoopy$/i.test(rootElement(trimmed)) ? io.importSnoopy(trimmed, undefined, { name: baseName(name) }) : importPnmlWithWarnings(trimmed);
     return { net, warnings, native: false };
   }
   if (/\.dnf(\.txt)?$/i.test(name) || /^\s*[A-Za-z_][\w-]*\s*([&|*+,]|and|or)/i.test(trimmed) && !/\[/.test(trimmed.slice(0, 200))) {
-    return { net: importDnf(text, { name: baseName(name, "fault tree") }), warnings: [], native: false };
+    return { net: importDnf(text, { name: baseName(name) }), warnings: [], native: false };
   }
   const { net, warnings } = io.importAndl(text);
   return { net, warnings, native: false };
@@ -398,37 +417,11 @@ export function cmdPrint() {
   w.print();
 }
 
-/** A TikZ picture of the current page, for LaTeX documents. */
-export function netTikz(full: Net): string {
-  const { net } = pageView(full, useStore.getState().page);
-  const esc = (t: string) => t.replace(/([_#%&$])/g, "\\$1");
-  const id = (x: string) => x.replace(/[^A-Za-z0-9]/g, "");
-  const k = 1 / 50; // 50 px = 1 cm
-  const lines = [
-    "% Needs \\usetikzlibrary{petri,arrows.meta}",
-    "\\begin{tikzpicture}[yscale=-1, every place/.style={minimum size=8mm, thick}, every transition/.style={minimum width=2.5mm, minimum height=8mm, thick, fill=white}]",
-  ];
-  for (const p of net.places) {
-    const tokens = isColoured(net.netClass) ? "" : Number(p.marking || 0) > 0 ? `, tokens=${Math.min(6, Number(p.marking))}` : "";
-    lines.push(`  \\node[place${tokens}, label=below:{${esc(p.name)}}] (${id(p.id)}) at (${(p.x * k).toFixed(2)}, ${(p.y * k).toFixed(2)}) {};`);
-  }
-  for (const t of net.transitions)
-    lines.push(`  \\node[transition, label=above:{${esc(t.name)}}] (${id(t.id)}) at (${(t.x * k).toFixed(2)}, ${(t.y * k).toFixed(2)}) {};`);
-  for (const n of net.faultTree?.nodes ?? [])
-    lines.push(`  \\node[draw, ${n.type === "basic" ? "circle" : "rectangle"}, font=\\small] (${id(n.id)}) at (${(n.x * k).toFixed(2)}, ${(n.y * k).toFixed(2)}) {${esc(n.name)}${["and", "or", "xor", "kofn", "not", "pand", "inhibit"].includes(n.type) ? ` (${n.type.toUpperCase()})` : ""}};`);
-  const head: Record<string, string> = { normal: "-{Latex}", read: "-{Circle}", inhibitor: "-{Circle[open]}", reset: "-{Latex[]Latex}", equal: "-{Diamond[open]}", modifier: "dashed" };
-  for (const a of net.arcs) {
-    const via = (a.points ?? []).map((p) => ` -- (${(p.x * k).toFixed(2)}, ${(p.y * k).toFixed(2)})`).join("");
-    const lbl = a.inscription && a.inscription !== "1" ? ` node[midway, auto, font=\\small] {${esc(a.inscription)}}` : "";
-    lines.push(`  \\draw[${head[a.kind]}, thick] (${id(a.source)})${via} -- (${id(a.target)})${lbl};`);
-  }
-  for (const e of net.faultTree?.edges ?? []) lines.push(`  \\draw[thick] (${id(e.source)}) |- ++(0,-0.5) -| (${id(e.target)});`);
-  lines.push(`  \\node[anchor=north east, font=\\tiny, text=gray] at (current bounding box.south east) {${WATERMARK}};`);
-  lines.push("\\end{tikzpicture}");
-  return lines.join("\n") + "\n";
+/** A TikZ picture of the current page, for LaTeX documents, with the simulation marking if one is showing. */
+export function netTikz(net: Net): string {
+  return tikzPicture(net, useStore.getState().page, compiled(net), currentMarking());
 }
 
-/** Snoopy's "unfold": turn a coloured net into the equivalent uncoloured net, opened as a new model. */
 /** Open the reversed net (every arc turned round) or the dual net (places and transitions swapped) as a new model. */
 export function cmdTransform(kind: "reverse" | "dual"): void {
   const s = useStore.getState();
@@ -443,6 +436,7 @@ export function cmdTransform(kind: "reverse" | "dual"): void {
   }
 }
 
+/** Snoopy's "unfold": turn a coloured net into the equivalent uncoloured net, opened as a new model. */
 export async function cmdUnfold(): Promise<void> {
   const s = useStore.getState();
   if (!isColoured(s.net.netClass)) {

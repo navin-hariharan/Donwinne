@@ -94,13 +94,16 @@ export function minimalInvariants(A: number[][], cols: number, opts: FarkasOptio
         if (dominated) continue;
         const a = p.c[j];
         const b = -q.c[j];
-        const y = p.y.map((v, i) => b * v + a * q.y[i]);
-        const c = p.c.map((v, i) => b * v + a * q.c[i]);
+        const combine = (v: number, w: number) => {
+          const l = b * v;
+          const r = a * w;
+          if (!Number.isSafeInteger(l) || !Number.isSafeInteger(r) || !Number.isSafeInteger(l + r)) throw new InvariantOverflow("Invariant coefficients grew too large");
+          return l + r;
+        };
+        const y = p.y.map((v, i) => combine(v, q.y[i]));
+        const c = p.c.map((v, i) => combine(v, q.c[i]));
         let size = 0;
-        for (const v of y) {
-          if (!Number.isSafeInteger(v)) throw new InvariantOverflow("Invariant coefficients grew too large");
-          if (v) size++;
-        }
+        for (const v of y) if (v) size++;
         c[j] = 0;
         fresh.push(normalise({ c, y, sup, size }));
         if (fresh.length + keep.length > maxRows * 4) {

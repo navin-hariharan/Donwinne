@@ -11,7 +11,7 @@
 // from x, the finishing place of t; but then t would put a second c into x, which K = 1 forbids for U
 // as a whole.
 
-import { Marking, Net, compile, enabledBindings, fire, initialMarking, markingKey, parse } from "@pns/core";
+import { Marking, Net, compile, enabledBindings, extent, fire, initialMarking, markingKey, parse } from "@pns/core";
 import type { Check } from "./compose";
 import { concurrentReachabilityGraph } from "./crg";
 import { incidence } from "./model-structure";
@@ -61,6 +61,34 @@ export function reachabilityGraph(net: Net, options: ReachabilityOptions = {}): 
       ...(g.complete ? {} : { open: g.open }),
     };
   }
+  const run = interleavings(net, limit);
+  let r = run.next();
+  while (!r.done) r = run.next();
+  return r.value;
+}
+
+/**
+ * The "interleaving" reachabilityGraph with pauses, so that a page stays alive and can stop it
+ * through `signal`: the result is then the part found so far.
+ */
+export async function interleavingGraphAsync(net: Net, options: { limit?: number; signal?: AbortSignal; onProgress?: (states: number) => void } = {}): Promise<StateGraph> {
+  const run = interleavings(net, options.limit ?? 20_000, options.signal);
+  const slice = 40; // milliseconds
+  let pause = Date.now() + slice;
+  let r = run.next();
+  while (!r.done) {
+    if (Date.now() > pause) {
+      options.onProgress?.(r.value);
+      await new Promise((resolve) => setTimeout(resolve));
+      pause = Date.now() + slice;
+    }
+    r = run.next();
+  }
+  return r.value;
+}
+
+/** Explores one marking after the other, and says before each how many it has found. */
+function* interleavings(net: Net, limit: number, signal?: AbortSignal): Generator<number, StateGraph> {
   const cn = compile(net);
   const errors = cn.problems.filter((p) => p.severity === "error");
   if (errors.length) throw new Error(`The net has errors: ${errors[0].message}`);
@@ -70,8 +98,13 @@ export function reachabilityGraph(net: Net, options: ReachabilityOptions = {}): 
   const edges: StateGraph["edges"] = [];
   const open: number[] = [];
   for (let i = 0; i < markings.length; i++) {
+    yield markings.length;
     const M = markings[i];
-    let partial = false;
+    let partial = !!signal?.aborted;
+    if (partial) {
+      open.push(i);
+      continue;
+    }
     for (let t = 0; t < cn.transitions.length; t++) {
       const r = enabledBindings(cn, t, M);
       // A transition that could not be checked here leaves M's successors unknown.
@@ -275,7 +308,7 @@ export function placeBounds(net: Net, graph: StateGraph = reachabilityGraph(net)
 /** Def. 17: is every place k-bounded (Def. 16)? The reason gives the smallest such k. */
 export function isKBounded(net: Net, k: number, graph: StateGraph = reachabilityGraph(net)): Check {
   const bounds = [...placeBounds(net, graph).values()];
-  const b = Math.max(0, ...bounds.map((x) => x.perColour));
+  const b = Math.max(0, extent(bounds.map((x) => x.perColour))[1]);
   // A marking above k in the explored part already disproves k-boundedness. Otherwise a partial
   // graph proves it only when every place has a proven bound (its capacity) of at most k.
   if (!graph.complete && b <= k) {
@@ -298,7 +331,7 @@ export function isStructurallyBounded(net: Net): Check {
   const capOf = (p: Net["places"][number]) => cap.get(p.id) ?? p.capacity;
   const open = net.places.filter((p) => !p.coarse && capOf(p) === undefined);
   if (open.length) return { ok: false, reason: `Not decided: ${open[0].name} has no capacity, so the sufficient condition (every place has a capacity K) does not hold` };
-  const k = Math.max(0, ...net.places.filter((p) => !p.coarse).map((p) => capOf(p) ?? 0));
+  const k = Math.max(0, extent(net.places.filter((p) => !p.coarse).map((p) => capOf(p) ?? 0))[1]);
   return { ok: true, reason: `Structurally ${k}-bounded: every place has a capacity, and markings never exceed K (Def. 3, Sec. 3.3, Def. 17)` };
 }
 

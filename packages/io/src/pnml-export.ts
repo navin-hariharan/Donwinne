@@ -1,14 +1,19 @@
 // PNML (ISO/IEC 15909-2) export.
 //
-// P/T-based nets use the ptnet grammar, all coloured classes the symmetric-net grammar. Fill and
-// line colours and name label offsets use the standard <fill>, <line> and <offset> graphics.
-// Fault trees have no PNML grammar and are written to the net's toolspecific block only. Everything
-// that has no standard PNML element (arc kinds, capacities, logical places, comments, our expression
-// texts where the standard demands numbers, and the exact declarations) goes into
-// <toolspecific tool="Donwinne" version="1"> blocks that importPnml reads back losslessly.
+// A file says everything twice. The elements of the standard are for other tools: they hold the net
+// as a plain place/transition net, or a symmetric net, that behaves the same. Whatever the standard
+// has no element for is put in other words there (see pnml-flows.ts) or left out with a warning. The
+// <toolspecific tool="Donwinne" version="1"> blocks hold what that leaves out or changes, exactly as
+// it is in the net, and importPnml reads the net back from them without loss.
+//
+// In our blocks no element may be called <variable>, <place>, <arc> or <query>: the engine of TAPAAL
+// looks for its own elements inside the blocks of other tools as well.
 
-import { Arc, ColourSetDecl, FTEdge, FTNode, Net, Note, Place, Point, Transition, Value, colourSetDomain, isColoured, showValue } from "@pns/core";
-import { XmlChild, XmlEl, el, renderXml, textEl } from "./xml";
+import { Arc, FTEdge, FTNode, Net, Note, Place, Point, Transition, compile, initialMarking, isAmbient, isColoured, isFaultTree, timeBase } from "@pns/core";
+import { Flow, colouredFlows, plainFlows } from "./pnml-flows";
+import { PnmlStructure, Unwritable } from "./pnml-structure";
+import { Warn } from "./text-common";
+import { XmlChild, XmlEl, decimal, el, renderXml, textEl } from "./xml";
 
 export const PNML_NS = "http://www.pnml.org/version-2009/grammar/pnml";
 export const PTNET_TYPE = "http://www.pnml.org/version-2009/grammar/ptnet";
@@ -19,51 +24,154 @@ export const OLD_TOOL_NAMES = ["PetriNetStudio"];
 export const TOOL_VERSION = "1";
 
 const NAT = /^\d+$/;
-const POS = /^[1-9]\d*$/;
 
-export function exportPnml(net: Net): string {
-  const coloured = isColoured(net.netClass);
-  const ids = new Set<string>([...net.places, ...net.transitions, ...net.arcs].map((x) => x.id));
-  const fresh = (base: string) => {
-    let id = base;
-    for (let i = 1; ids.has(id); i++) id = `${base}${i}`;
-    ids.add(id);
-    return id;
+/** Width and height of a place, or of a transition, in the editor. */
+function nodeSize(t?: Transition): { x: number; y: number } {
+  if (!t) return { x: 40, y: 40 };
+  const width = t.coarse ? 22 : t.kind === "immediate" ? 6 : 14;
+  return t.horizontal ? { x: 42, y: width } : { x: width, y: 42 };
+}
+
+/** Where the editor draws the name of a place, or of a transition, seen from the centre of the node. */
+export function labelPosition(t?: Transition): Point {
+  return { x: 0, y: t ? -nodeSize(t).y / 2 - 7 : 35 };
+}
+
+/**
+ * Writes a net as PNML. What other tools do not get to know, or read in another way, is told to
+ * `warn`; for this program the file always holds the whole net.
+ */
+export function exportPnml(net: Net, warn: Warn = () => {}): string {
+  const said = new Set<string>();
+  const tell = (message: string) => {
+    if (!said.has(message)) warn(message);
+    said.add(message);
   };
-  const sortIds = new Map<string, string>();
-  for (const cs of net.declarations.colourSets) if (!sortIds.has(cs.name)) sortIds.set(cs.name, fresh(`cs_${ncName(cs.name)}`));
+  const cn = compile(net);
+  const { idOf, fresh } = xmlIds(net);
+  const [netId, pageId] = [fresh("net"), fresh("page")];
+  const structure = isColoured(net.netClass) ? new PnmlStructure(cn, fresh) : undefined;
+  const { flows, helpers, computed } = structure ? colouredFlows(cn, structure, tell) : plainFlows(cn, fresh, tell);
 
-  const netId = fresh("net");
-  const pageId = fresh("page");
+  /** The term that `make` finds, or nothing if there are no words for it. */
+  const termOf = <T>(make: () => T, what: string): T | undefined => {
+    try {
+      return make();
+    } catch (e) {
+      if (!(e instanceof Unwritable)) throw e;
+      tell(`${what} uses ${e.message}. PNML has no term for that, so other tools may refuse the file: give them the unfolded net.`);
+      return undefined;
+    }
+  };
+  const ownId = (id: string) => idOf(id) !== id && textEl("id", id);
 
-  const netTool = tool([
+  /** For other tools: everything that takes part, once each. */
+  const elements: XmlEl[] = [];
+  /** For our own block: the rest, with its place in the list of the net. */
+  const drawing: XmlEl[] = [];
+
+  const marking = initialMarking(cn);
+  const slotOf = new Map(cn.slotPlaces.map(([p], slot) => [p.id, slot]));
+  net.places.forEach((p, index) => {
+    const slot = slotOf.get(p.id);
+    if (slot === undefined) {
+      const extra = [p.marking !== "" && textEl("marking", p.marking), p.colourSet !== undefined && textEl("colourSet", p.colourSet)];
+      drawing.push(el("node", { kind: "place", index, id: p.id }, [...nodeEls(p), tool([...extra, ...placeTool(p)])]));
+      return;
+    }
+    const labels: XmlChild[] = [];
+    const tokens = marking[slot];
+    let shown: string | undefined;
+    if (structure) {
+      // Without a colour set of its own a place has no text here, which tells our import to leave it unset.
+      labels.push(label("type", p.colourSet, structure.sort(p.colourSet)));
+      const set = p.colourSet || "Dot";
+      if (tokens.size) labels.push(label("hlinitialMarking", (shown = p.marking), termOf(() => structure.marking(tokens, set), `The initial marking of ${p.name}`)));
+    } else {
+      const n = tokens.size;
+      if (NAT.test(p.marking) && !cn.modulus) shown = p.marking;
+      else if (Number.isSafeInteger(n)) shown = n > 0 ? String(n) : undefined;
+      else tell("Markings that are not whole numbers are left out for other tools.");
+      if (shown !== undefined) labels.push(label("initialMarking", shown));
+    }
+    const extra = [ownId(p.id), p.marking !== (shown ?? "") && textEl("marking", p.marking), !structure && p.colourSet !== undefined && textEl("colourSet", p.colourSet)];
+    elements.push(el("place", { id: idOf(p.id) }, [...nodeEls(p), ...labels, tool([...extra, ...placeTool(p)])]));
+  });
+  for (const h of helpers) elements.push(el("place", { id: h.id }, [nameEl(h.id), graphics({ x: h.of.x + 30, y: h.of.y + 30 }), h.tokens > 0 && label("initialMarking", String(h.tokens)), HELPER]));
+
+  const compiled = new Map(cn.transitions.map((t) => [t.id, t]));
+  net.transitions.forEach((t, index) => {
+    const ct = compiled.get(t.id);
+    if (!ct) {
+      drawing.push(el("node", { kind: "transition", index, id: t.id }, [...nodeEls(t, t), tool([t.guard !== undefined && textEl("guard", t.guard), ...transitionTool(t)])]));
+      return;
+    }
+    // The condition also gives the values of new variables; then it is there without a guard, and has no text.
+    const condition = structure && termOf(() => structure.condition(ct.guard, computed!.get(t.id)!), `The guard of ${t.name}`);
+    const shown = structure && condition !== true && t.guard?.trim() ? t.guard : undefined;
+    const term = condition === true ? undefined : condition;
+    const extra = [ownId(t.id), t.guard !== shown && textEl("guard", t.guard!)];
+    elements.push(el("transition", { id: idOf(t.id) }, [...nodeEls(t, t), (shown !== undefined || term) && label("condition", shown, term), tool([...extra, ...transitionTool(t)])]));
+  });
+
+  const helperIds = new Set(helpers.map((h) => h.id));
+  const endOf = (id: string) => (helperIds.has(id) ? id : idOf(id));
+  const flowEl = (id: string, f: Flow, block: XmlChild, drawn?: XmlChild) => el("arc", { id, source: endOf(f.source), target: endOf(f.target), ...special(f).attrs }, [drawn, flowLabel(f), ...special(f).els, block]);
+  const flowOf = new Map(flows.flatMap((f) => (f.arc ? [[f.arc.id, f] as const] : [])));
+  net.arcs.forEach((a, index) => {
+    const f = flowOf.get(a.id);
+    const kind = a.kind !== "normal" && textEl("arcType", a.kind);
+    if (!f) {
+      drawing.push(el("link", { index, id: a.id, source: a.source, target: a.target }, [arcGraphics(a), tool([kind, textEl("inscription", a.inscription)])]));
+      return;
+    }
+    const shown = f.text ?? (f.kind === "reset" ? "" : String(f.weight));
+    const extra = [ownId(a.id), f.source !== a.source && textEl("source", a.source), f.target !== a.target && textEl("target", a.target), kind, shown !== a.inscription && textEl("inscription", a.inscription)];
+    elements.push(flowEl(idOf(a.id), f, tool(extra), arcGraphics(a)));
+  });
+  for (const f of flows) if (!f.arc) elements.push(flowEl(fresh("helper"), f, HELPER));
+
+  if (flows.some((f) => f.kind !== "normal")) tell("Standard PNML has no inhibitor and reset arcs. They are marked in the ways of TAPAAL, PIPE and PM4Py; other tools may refuse the file or take them for ordinary arcs.");
+  if (cn.modulus) tell("Other tools do not count tokens modulo a number.");
+  if (net.transitions.some((t) => t.interval || (timeBase(net.netClass) && (t.rate || t.kind)))) tell("Times and rates are not known to other tools.");
+  if (net.netClass === "music" && net.transitions.some((t) => t.sound)) tell("Sounds are not known to other tools.");
+  if (isAmbient(net.netClass)) tell("Other tools do not know the rules of ambient nets.");
+  if (isFaultTree(net.netClass)) tell("PNML has no fault trees: other tools see an empty net.");
+
+  const block = tool([
     textEl("netClass", net.netClass),
     net.comment !== undefined && textEl("comment", net.comment),
     net.modulus !== undefined && textEl("modulus", String(net.modulus)),
     declarationsTool(net),
+    drawing.length > 0 && el("drawing", {}, drawing),
     net.notes && el("notes", {}, net.notes.map(noteEl)),
-    net.faultTree &&
-      el("faultTree", {}, [
-        el("nodes", {}, net.faultTree.nodes.map(ftNodeEl)),
-        el("edges", {}, net.faultTree.edges.map(ftEdgeEl)),
-      ]),
+    net.faultTree && el("faultTree", {}, [el("nodes", {}, net.faultTree.nodes.map(ftNodeEl)), el("edges", {}, net.faultTree.edges.map(ftEdgeEl))]),
   ]);
+  const page = el("page", { id: pageId }, elements);
+  return renderXml(el("pnml", { xmlns: PNML_NS }, [el("net", { id: netId, type: structure ? SYMMETRIC_TYPE : PTNET_TYPE }, [nameEl(net.name), block, structure?.declarations(), page])]));
+}
 
-  const page = el("page", { id: pageId }, [
-    ...net.places.map((p) => placeEl(p, coloured, sortIds)),
-    ...net.transitions.map((t) => transitionEl(t, coloured)),
-    ...net.arcs.map((a) => arcEl(a, coloured)),
-  ]);
-
-  const root = el("pnml", { xmlns: PNML_NS }, [
-    el("net", { id: netId, type: coloured ? SYMMETRIC_TYPE : PTNET_TYPE }, [
-      nameEl(net.name),
-      netTool,
-      coloured && standardDeclarations(net, sortIds, fresh),
-      page,
-    ]),
-  ]);
-  return renderXml(root);
+/** Ids as XML wants them: unique in the file, and names. Those of the net stay if they are. */
+function xmlIds(net: Net): { idOf: (id: string) => string; fresh: (base: string) => string } {
+  const taken = new Set([...net.places, ...net.transitions, ...net.arcs].map((x) => x.id));
+  const next = new Map<string, number>();
+  const fresh = (base: string): string => {
+    const name = base.replace(/[^A-Za-z0-9_.-]/g, "_").replace(/^(?![A-Za-z_])/, "_");
+    let id = name;
+    for (let i = next.get(name) ?? 1; taken.has(id); i++) {
+      id = `${name}${i}`;
+      next.set(name, i + 1);
+    }
+    taken.add(id);
+    return id;
+  };
+  const changed = new Map<string, string>();
+  const idOf = (id: string): string => {
+    if (/^[A-Za-z_][A-Za-z0-9_.-]*$/.test(id)) return id;
+    if (!changed.has(id)) changed.set(id, fresh(id));
+    return changed.get(id)!;
+  };
+  return { idOf, fresh };
 }
 
 function tool(children: XmlChild[]): XmlEl | null {
@@ -71,20 +179,80 @@ function tool(children: XmlChild[]): XmlEl | null {
   return real.length ? el("toolspecific", { tool: TOOL_NAME, version: TOOL_VERSION }, real) : null;
 }
 
+/** Marks what only helps other tools to read the net right. */
+const HELPER = tool([textEl("helper", "true")]);
+
+/** A label: its text for people, and its structure for programs. */
+function label(tag: string, words: string | undefined, structure?: XmlEl): XmlEl {
+  return el(tag, {}, [words !== undefined && textEl("text", words), structure && el("structure", {}, [structure])]);
+}
+
+function flowLabel(f: Flow): XmlChild {
+  if (f.text === undefined) return f.kind !== "reset" && label("inscription", String(f.weight));
+  return label("hlinscription", f.text || undefined, f.term);
+}
+
+/** The three ways in which other tools mark arcs that the standard does not have. */
+function special({ kind, weight, text }: Flow): { attrs: XmlEl["attrs"]; els: XmlEl[] } {
+  if (kind === "normal") return { attrs: {}, els: [] };
+  return {
+    // TAPAAL, where the number of a coloured arc is not in its inscription.
+    attrs: { type: kind, weight: kind === "inhibitor" && text !== undefined ? weight : undefined },
+    // PIPE and PM4Py.
+    els: [el("type", { value: kind }), label("arctype", kind)],
+  };
+}
+
+function position(x: number, y: number): XmlEl {
+  return el("position", { x: decimal(x), y: decimal(y) });
+}
+
 function nameEl(name: string, offset?: Point): XmlEl {
-  return el("name", {}, [textEl("text", name), offset && el("graphics", {}, [el("offset", { x: offset.x, y: offset.y })])]);
+  return el("name", {}, [textEl("text", name), offset && el("graphics", {}, [el("offset", { x: decimal(offset.x), y: decimal(offset.y) })])]);
 }
 
-function nodeGraphics(x: number, y: number, color: string | undefined): XmlEl {
-  return el("graphics", {}, [position(x, y), color && el("fill", { color })]);
+function graphics(at: Point, colour?: string, t?: Transition): XmlEl {
+  return el("graphics", {}, [position(at.x, at.y), el("dimension", nodeSize(t) as unknown as XmlEl["attrs"]), colour && el("fill", { color: colour })]);
 }
 
-/** Toolspecific fields shared by places and transitions. */
+/** The name and the graphics of a place, or of a transition. */
+function nodeEls(n: Place | Transition, t?: Transition): XmlEl[] {
+  // The standard counts from the node, not from where the label usually is.
+  const usual = labelPosition(t);
+  const moved = n.labelOffset && { x: usual.x + n.labelOffset.x, y: usual.y + n.labelOffset.y };
+  return [nameEl(n.name, moved), graphics(n, n.color, t)];
+}
+
+function arcGraphics(a: Arc): XmlChild {
+  return !!(a.points?.length || a.color) && el("graphics", {}, [...(a.points ?? []).map((pt) => position(pt.x, pt.y)), a.color && el("line", { color: a.color })]);
+}
+
+/** Our own fields that places and transitions share. */
 function commonTool(n: Place | Transition): XmlChild[] {
   return [
+    n.labelOffset && el("labelOffset", { x: n.labelOffset.x, y: n.labelOffset.y }),
     n.parent !== undefined && textEl("parent", n.parent),
     n.coarse !== undefined && textEl("coarse", String(n.coarse)),
     n.comment !== undefined && textEl("comment", n.comment),
+  ];
+}
+
+function placeTool(p: Place): XmlChild[] {
+  return [
+    p.capacity !== undefined && textEl("capacity", String(p.capacity)),
+    ...(["logical", "continuous", "fixed", "gluing"] as const).map((flag) => p[flag] !== undefined && textEl(flag, String(p[flag]))),
+    ...commonTool(p),
+  ];
+}
+
+function transitionTool(t: Transition): XmlChild[] {
+  return [
+    t.horizontal !== undefined && textEl("horizontal", String(t.horizontal)),
+    t.kind !== undefined && textEl("kind", t.kind),
+    t.rate !== undefined && textEl("rate", t.rate),
+    t.interval && el("interval", {}, [textEl("earliest", t.interval[0]), textEl("latest", t.interval[1])]),
+    t.sound && textEl("sound", t.sound.note, { duration: t.sound.duration, instrument: t.sound.instrument }),
+    ...commonTool(t),
   ];
 }
 
@@ -110,76 +278,6 @@ function ftEdgeEl(e: FTEdge): XmlEl {
   return el("edge", { id: e.id, source: e.source, target: e.target }, (e.points ?? []).map((p) => position(p.x, p.y)));
 }
 
-function textAnnot(tag: string, value: string, extra: XmlChild[] = []): XmlEl {
-  return el(tag, {}, [textEl("text", value), ...extra]);
-}
-
-function position(x: number, y: number): XmlEl {
-  return el("position", { x, y }, []);
-}
-
-function placeEl(p: Place, coloured: boolean, sortIds: Map<string, string>): XmlEl {
-  const children: XmlChild[] = [nameEl(p.name, p.labelOffset), nodeGraphics(p.x, p.y, p.color)];
-  const extra: XmlChild[] = [];
-  if (coloured) {
-    if (p.colourSet !== undefined) {
-      const sid = sortIds.get(p.colourSet);
-      children.push(
-        el("type", {}, [textEl("text", p.colourSet), sid && el("structure", {}, [el("usersort", { declaration: sid })])]),
-      );
-    } else {
-      // No colour set means the default black-token set. The missing <text> tells our importer
-      // to leave colourSet unset again.
-      children.push(el("type", {}, [el("structure", {}, [el("dot")])]));
-    }
-    if (p.marking !== "") children.push(textAnnot("hlinitialMarking", p.marking));
-  } else {
-    if (NAT.test(p.marking)) children.push(textAnnot("initialMarking", p.marking));
-    else if (p.marking !== "") extra.push(textEl("marking", p.marking));
-    if (p.colourSet !== undefined) extra.push(textEl("colourSet", p.colourSet));
-  }
-  if (p.capacity !== undefined) extra.push(textEl("capacity", String(p.capacity)));
-  if (p.logical !== undefined) extra.push(textEl("logical", String(p.logical)));
-  if (p.continuous !== undefined) extra.push(textEl("continuous", String(p.continuous)));
-  if (p.fixed !== undefined) extra.push(textEl("fixed", String(p.fixed)));
-  if (p.gluing !== undefined) extra.push(textEl("gluing", String(p.gluing)));
-  extra.push(...commonTool(p));
-  children.push(tool(extra));
-  return el("place", { id: p.id }, children);
-}
-
-function transitionEl(t: Transition, coloured: boolean): XmlEl {
-  const children: XmlChild[] = [nameEl(t.name, t.labelOffset), nodeGraphics(t.x, t.y, t.color)];
-  const extra: XmlChild[] = [];
-  if (t.guard !== undefined) {
-    if (coloured) children.push(textAnnot("condition", t.guard));
-    else extra.push(textEl("guard", t.guard));
-  }
-  if (t.horizontal !== undefined) extra.push(textEl("horizontal", String(t.horizontal)));
-  if (t.kind !== undefined) extra.push(textEl("kind", t.kind));
-  if (t.rate !== undefined) extra.push(textEl("rate", t.rate));
-  if (t.interval) extra.push(el("interval", {}, [textEl("earliest", t.interval[0]), textEl("latest", t.interval[1])]));
-  if (t.sound) extra.push(textEl("sound", t.sound.note, { duration: t.sound.duration, instrument: t.sound.instrument }));
-  extra.push(...commonTool(t));
-  children.push(tool(extra));
-  return el("transition", { id: t.id }, children);
-}
-
-function arcEl(a: Arc, coloured: boolean): XmlEl {
-  const children: XmlChild[] = [];
-  const extra: XmlChild[] = [];
-  if (a.points?.length || a.color)
-    children.push(el("graphics", {}, [...(a.points ?? []).map((pt) => position(pt.x, pt.y)), a.color && el("line", { color: a.color })]));
-  if (coloured) children.push(textAnnot("hlinscription", a.inscription));
-  else if (POS.test(a.inscription)) children.push(textAnnot("inscription", a.inscription));
-  else extra.push(textEl("inscription", a.inscription));
-  if (a.kind !== "normal") {
-    extra.unshift(textEl("arcType", a.kind));
-  }
-  children.push(tool(extra));
-  return el("arc", { id: a.id, source: a.source, target: a.target }, children);
-}
-
 function declarationsTool(net: Net): XmlEl | null {
   const d = net.declarations;
   const fns = d.functions ?? [];
@@ -194,79 +292,9 @@ function declarationsTool(net: Net): XmlEl | null {
         cs.predicate !== undefined && textEl("predicate", cs.predicate),
       ]),
     ),
-    ...d.variables.map((v) => el("variable", { name: v.name, colourSet: v.colourSet })),
+    ...d.variables.map((v) => el("var", { name: v.name, colourSet: v.colourSet })),
     ...d.constants.map((c) => textEl("constant", c.value, { name: c.name, group: c.group })),
     ...fns.map((f) => el("function", { name: f.name }, [...f.params.map((p) => textEl("param", p)), textEl("body", f.body)])),
     ...obs.map((o) => textEl("observer", o.expression, { name: o.name, kind: o.kind })),
   ]);
-}
-
-/** Symmetric-net declarations (namedsort / variabledecl) for other tools. Constants have no counterpart. */
-function standardDeclarations(net: Net, sortIds: Map<string, string>, fresh: (b: string) => string): XmlEl {
-  const decls: XmlChild[] = [];
-  const done = new Set<string>();
-  // Domains of union and subset sets, which the symmetric-net grammar can only list as enumerations.
-  const domains = new Map<string, Value[]>();
-  for (const cs of net.declarations.colourSets) {
-    try {
-      domains.set(cs.name, colourSetDomain(cs, domains));
-    } catch {
-      domains.set(cs.name, []);
-    }
-  }
-  for (const cs of net.declarations.colourSets) {
-    if (done.has(cs.name)) continue;
-    done.add(cs.name);
-    decls.push(el("namedsort", { id: sortIds.get(cs.name), name: cs.name }, [sortBody(cs, sortIds, fresh, domains.get(cs.name) ?? [])]));
-  }
-  for (const v of net.declarations.variables) {
-    const sid = sortIds.get(v.colourSet);
-    decls.push(el("variabledecl", { id: fresh(`var_${ncName(v.name)}`), name: v.name }, [sid && el("usersort", { declaration: sid })]));
-  }
-  return el("declaration", {}, [el("structure", {}, [el("declarations", {}, decls)])]);
-}
-
-function sortBody(cs: ColourSetDecl, sortIds: Map<string, string>, fresh: (b: string) => string, domain: Value[]): XmlEl {
-  const enumeration = (values: string[]) =>
-    el(
-      "finiteenumeration",
-      {},
-      values.map((v) => el("feconstant", { id: fresh(`${ncName(cs.name)}_${ncName(v)}`), name: v })),
-    );
-  switch (cs.type) {
-    case "dot":
-      return el("dot");
-    case "bool":
-      return el("bool");
-    case "string":
-      return enumeration(cs.values ?? []);
-    case "alias": {
-      const base = cs.components?.[0] ?? "";
-      return el("usersort", { declaration: sortIds.get(base) ?? `cs_${ncName(base)}` });
-    }
-    case "union":
-    case "subset":
-      // Exact definition in our toolspecific block; other tools see the values.
-      return enumeration(domain.map(showValue));
-    case "enum":
-      return el(
-        "cyclicenumeration",
-        {},
-        (cs.values ?? []).map((v) => el("feconstant", { id: fresh(`${ncName(cs.name)}_${ncName(v)}`), name: v })),
-      );
-    case "int":
-      return el("finiteintrange", { start: cs.min ?? 0, end: cs.max ?? cs.min ?? 0 });
-    case "product":
-      return el(
-        "productsort",
-        {},
-        (cs.components ?? []).map((c) => el("usersort", { declaration: sortIds.get(c) ?? `cs_${ncName(c)}` })),
-      );
-  }
-}
-
-/** Makes a string usable inside an XML ID. */
-function ncName(s: string): string {
-  const t = s.replace(/[^A-Za-z0-9_.-]/g, "_");
-  return t || "x";
 }

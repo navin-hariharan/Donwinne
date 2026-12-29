@@ -10,12 +10,10 @@
 //   Constant Class;Main
 //   k;0.5
 
-import { Net, isFaultTree, timeBase } from "@pns/core";
+import { Net, csvCell, isFaultTree, timeBase } from "@pns/core";
 import { ExportError, realPlaces, realTransitions } from "./text-common";
 
-function cell(s: string): string {
-  return /[;"\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
-}
+const cell = (s: string) => csvCell(s, ";");
 
 export function exportCsvDeclarations(net: Net): string {
   if (isFaultTree(net.netClass) || net.netClass === "freestyle")

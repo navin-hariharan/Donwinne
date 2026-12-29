@@ -279,9 +279,9 @@ describe("Snoopy round trips", () => {
     expect(got.arcs.map((a) => [a.source, a.target, a.kind, a.inscription])).toEqual(
       expected.arcs.map((a) => [a.source, a.target, a.kind, a.inscription || "dot"]),
     );
-    expect(got.transitions.map((t) => [t.name, t.guard])).toEqual(
-      expected.transitions.map((t) => [t.name, t.guard && t.guard.replace(/&&| and /g, (m) => (m === "&&" ? "&" : " & "))]),
-    );
+    // "first" stands for a colour, and Snoopy's constants are numbers.
+    expect(exportWarnings).toContain('Snoopy and CANDL only have numbers as constants. Instead of "first", "lim" the value was written wherever it is used.');
+    expect(got.transitions.map((t) => [t.name, t.guard])).toEqual([["go", "x<>ph1 & n<3"]]);
   });
 
   it("round-trips a coloured stochastic net", () => {

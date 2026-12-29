@@ -44,19 +44,15 @@ self.addEventListener("fetch", (event) => {
   if (url.origin !== self.location.origin) return;
 
   if (request.mode === "navigate") {
-    // Pages: the network first, so a new version shows up when online; the saved copy when offline.
+    // Pages: the network first, so a new version shows up when online. Offline a saved file opens by
+    // its own address, and any other address opens the app. Its page stays the one saved with the
+    // other files of this version, since a newer page asks for scripts that are not here yet.
     event.respondWith(
       (async () => {
         try {
-          const response = await fromNetwork(request, NETWORK_TIMEOUT_MS);
-          if (response.ok) {
-            const cache = await caches.open(CACHE);
-            await cache.put(abs(SHELL), response.clone());
-          }
-          return response;
+          return await fromNetwork(request, NETWORK_TIMEOUT_MS);
         } catch {
-          const saved = await caches.match(abs(SHELL));
-          return saved ?? Response.error();
+          return (await caches.match(request)) ?? (await caches.match(abs(SHELL))) ?? Response.error();
         }
       })(),
     );

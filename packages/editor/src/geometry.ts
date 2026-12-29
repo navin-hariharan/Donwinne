@@ -1,5 +1,5 @@
 import type { FTNode, Net, Note, Place, Point, Transition } from "@pns/core";
-import { isFaultTree } from "@pns/core";
+import { extent, isFaultTree } from "@pns/core";
 
 export const PLACE_R = 20;
 const TRANS_W = 14;
@@ -125,9 +125,9 @@ export function netBounds(net: Net, margin = 40): Box {
     ys.push(n.y - h / 2 - 20, n.y + h / 2 + 24);
   }
   if (!xs.length) return { x: 0, y: 0, w: 800, h: 600 };
-  const x0 = Math.min(...xs) - margin;
-  const y0 = Math.min(...ys) - margin;
-  return { x: x0, y: y0, w: Math.max(...xs) + margin - x0, h: Math.max(...ys) + margin - y0 };
+  const [x0, x1] = extent(xs);
+  const [y0, y1] = extent(ys);
+  return { x: x0 - margin, y: y0 - margin, w: x1 - x0 + 2 * margin, h: y1 - y0 + 2 * margin };
 }
 
 export function distToSegment(p: Point, a: Point, b: Point): number {
@@ -176,13 +176,18 @@ export function arcPath(net: Net, arc: { id?: string; source: string; target: st
   return arcPathBetween(s, t, arc.points, parallelOffset(net, arc));
 }
 
+/** Where an arc with a sideways offset bends: half way between the nodes, that far off the straight line. */
+export function offsetBend(s: Point, t: Point, off: number): Point {
+  const dx = t.x - s.x;
+  const dy = t.y - s.y;
+  const len = Math.hypot(dx, dy) || 1;
+  return { x: (s.x + t.x) / 2 - (dy / len) * off, y: (s.y + t.y) / 2 + (dx / len) * off };
+}
+
 /** As arcPath, for an arc whose end nodes and sideways offset are already known. */
 export function arcPathBetween(s: NodeShape, t: NodeShape, points: Point[] | undefined, off: number): Point[] | null {
   if (off) {
-    const dx = t.node.x - s.node.x;
-    const dy = t.node.y - s.node.y;
-    const len = Math.hypot(dx, dy) || 1;
-    const bend = { x: (s.node.x + t.node.x) / 2 - (dy / len) * off, y: (s.node.y + t.node.y) / 2 + (dx / len) * off };
+    const bend = offsetBend(s.node, t.node, off);
     return [boundaryPoint(s, bend), bend, boundaryPoint(t, bend, 1)];
   }
   const mid = points ?? [];
@@ -206,8 +211,8 @@ export function ftEdgePath(net: Net, e: { source: string; target: string }): Poi
   return [a, { x: a.x, y: midY }, { x: b.x, y: midY }, b];
 }
 
-/** Midpoint along a polyline, for labels. */
-export function polylineMid(pts: Point[]): { p: Point; angle: number } {
+/** Midpoint along a polyline, for labels: which of its pieces it lies on, and how far along that (0..1). */
+export function polylineMid(pts: Point[]): { p: Point; angle: number; piece: number; along: number } {
   let total = 0;
   for (let i = 1; i < pts.length; i++) total += Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y);
   let acc = 0;
@@ -218,11 +223,13 @@ export function polylineMid(pts: Point[]): { p: Point; angle: number } {
       return {
         p: { x: pts[i - 1].x + (pts[i].x - pts[i - 1].x) * k, y: pts[i - 1].y + (pts[i].y - pts[i - 1].y) * k },
         angle: Math.atan2(pts[i].y - pts[i - 1].y, pts[i].x - pts[i - 1].x),
+        piece: i - 1,
+        along: k,
       };
     }
     acc += seg;
   }
-  return { p: pts[0], angle: 0 };
+  return { p: pts[0], angle: 0, piece: 0, along: 0 };
 }
 
 // ---------- page views ----------

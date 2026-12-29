@@ -11,15 +11,62 @@ export interface PlotSeries {
 
 export const SERIES_COLORS = ["#2563eb", "#dc2626", "#16a34a", "#d97706", "#7c3aed", "#0891b2", "#db2777", "#65a30d", "#ea580c", "#4f46e5", "#0d9488", "#9333ea"];
 
-function niceTicks(lo: number, hi: number, count = 5): number[] {
-  if (!(hi > lo)) return [lo];
+/** Round numbers from lo to hi for an axis, at most count + 1 of them. */
+export function niceTicks(lo: number, hi: number, count = 5): number[] {
   const span = hi - lo;
-  const step0 = span / count;
-  const mag = Math.pow(10, Math.floor(Math.log10(step0)));
+  const mag = Math.pow(10, Math.floor(Math.log10(span / count)));
   const step = [1, 2, 2.5, 5, 10].map((m) => m * mag).find((s) => span / s <= count) ?? 10 * mag;
-  const out: number[] = [];
-  for (let v = Math.ceil(lo / step) * step; v <= hi + step * 1e-9; v += step) out.push(Math.abs(v) < step * 1e-9 ? 0 : v);
-  return out;
+  if (!(step > 0 && step < Infinity)) return [lo];
+  const first = Math.ceil(lo / step);
+  const ticks = new Set<number>();
+  // Counted, because a step can be too small to change a large number.
+  for (let i = 0; i <= count; i++) {
+    const v = (first + i) * step;
+    if (v <= hi + step * 1e-9) ticks.add(v);
+  }
+  return [...ticks];
+}
+
+const power = (e: number) => Number(`1e${e}`);
+
+/** The y axis for these curves: its two ends and its ticks. */
+export function yAxis(series: PlotSeries[], log: boolean): { y0: number; y1: number; ticks: number[] } {
+  let lo = Infinity;
+  let hi = -Infinity;
+  const see = (values: ArrayLike<number>) => {
+    for (let i = 0; i < values.length; i++) {
+      const v = values[i];
+      // Zero has no place on a logarithmic axis.
+      if (!Number.isFinite(v) || (log && v <= 0)) continue;
+      if (v < lo) lo = v;
+      if (v > hi) hi = v;
+    }
+  };
+  for (const s of series) {
+    see(s.values);
+    for (const b of s.bands ?? []) (see(b.lower), see(b.upper));
+  }
+  if (lo > hi) lo = hi = 1;
+  if (log) {
+    // Whole decades, at most twelve below the largest value: what is smaller is rounding noise next to it.
+    const from = Math.min(307, Math.max(-307, Math.floor(Math.log10(Math.max(lo, hi * 1e-12)) + 1e-9)));
+    const to = Math.min(308, Math.max(from + 1, Math.ceil(Math.log10(hi) - 1e-9)));
+    const every = Math.ceil((to - from) / 6);
+    const ticks: number[] = [];
+    for (let e = from; e <= to; e++) {
+      if (e % every === 0) ticks.push(power(e));
+      if (to - from <= 2 && e < to) ticks.push(2 * power(e), 5 * power(e));
+    }
+    return { y0: power(from), y1: power(to), ticks };
+  }
+  if (lo > 0 && lo < hi * 0.5) lo = 0;
+  if (hi === lo) {
+    // A flat line: show it against zero rather than magnifying rounding noise.
+    lo = Math.min(0, lo);
+    hi = Math.max(0, hi) || 1;
+  }
+  const y1 = hi + (hi - lo) * 0.05;
+  return { y0: lo, y1, ticks: niceTicks(lo, y1) };
 }
 
 export function fmt(v: number): string {
@@ -34,7 +81,9 @@ export function fmt(v: number): string {
 export function LinePlot({ times, series, xLabel = "time", yLabel, height = 220, fill = false, logY = false }: { times: number[]; series: PlotSeries[]; xLabel?: string; yLabel?: string; height?: number; fill?: boolean; logY?: boolean }) {
   const ref = useRef<SVGSVGElement>(null);
   const box = useRef<HTMLDivElement>(null);
-  const [hover, setHover] = useState<number | null>(null);
+  const [pointed, setHover] = useState<number | null>(null);
+  // A new run can have fewer points.
+  const hover = pointed !== null && pointed < times.length ? pointed : null;
   const [width, setWidth] = useState(600);
   const [fillH, setFillH] = useState(height);
   React.useEffect(() => {
@@ -54,24 +103,7 @@ export function LinePlot({ times, series, xLabel = "time", yLabel, height = 220,
   const m = { l: 56, r: 12, t: 18, b: 32 };
   const W = Math.max(200, width);
   const H = fill ? fillH : height;
-  const { y0, y1 } = useMemo(() => {
-    let lo = Infinity;
-    let hi = -Infinity;
-    for (const s of series) {
-      for (const v of s.values) if (Number.isFinite(v)) (lo = Math.min(lo, v)), (hi = Math.max(hi, v));
-      for (const b of s.bands ?? []) for (const v of [...b.lower, ...b.upper]) if (Number.isFinite(v)) (lo = Math.min(lo, v)), (hi = Math.max(hi, v));
-    }
-    if (!Number.isFinite(lo)) return { y0: 0, y1: 1 };
-    if (logY) return { y0: Math.max(lo, 1e-12), y1: Math.max(hi, lo * 10) };
-    if (lo > 0 && lo < hi * 0.5) lo = 0;
-    if (hi === lo) {
-      // A flat line: show it against zero rather than magnifying rounding noise.
-      lo = Math.min(0, lo);
-      hi = Math.max(0, hi) || 1;
-      if (hi === lo) hi = lo + 1;
-    }
-    return { y0: lo, y1: hi + (hi - lo) * 0.05 };
-  }, [series, logY]);
+  const { y0, y1, ticks: yt } = useMemo(() => yAxis(series, logY), [series, logY]);
   const x0 = times[0] ?? 0;
   const x1 = times[times.length - 1] ?? 1;
   const sx = (t: number) => m.l + ((t - x0) / (x1 - x0 || 1)) * (W - m.l - m.r);
@@ -102,7 +134,20 @@ export function LinePlot({ times, series, xLabel = "time", yLabel, height = 220,
     return `${top}${bot}Z`;
   };
   const xt = niceTicks(x0, x1, Math.max(2, Math.floor(W / 90)));
-  const yt = logY ? [] : niceTicks(y0, y1, 5);
+  // Kept while the pointer moves over the plot: there can be thousands of curves.
+  const curves = useMemo(
+    () => (
+      <>
+        {series.map((s, i) =>
+          (s.bands ?? []).map((b, j) => <path key={`b${i}-${j}`} d={area(b.lower, b.upper)} style={{ fill: s.color ?? SERIES_COLORS[i % SERIES_COLORS.length], fillOpacity: 0.08 + 0.06 * b.alpha, stroke: "none" }} />),
+        )}
+        {series.map((s, i) => (
+          <path key={i} d={path(s.values)} style={{ fill: "none", stroke: s.color ?? SERIES_COLORS[i % SERIES_COLORS.length], strokeWidth: 1.8, strokeDasharray: s.dashed ? "5 4" : undefined }} />
+        ))}
+      </>
+    ),
+    [series, times, logY, W, H], // eslint-disable-line react-hooks/exhaustive-deps
+  );
 
   const onMove = (e: React.PointerEvent) => {
     const r = ref.current!.getBoundingClientRect();
@@ -142,12 +187,10 @@ export function LinePlot({ times, series, xLabel = "time", yLabel, height = 220,
             {yLabel}
           </text>
         )}
-        {series.map((s, i) =>
-          (s.bands ?? []).map((b, j) => <path key={`b${i}-${j}`} d={area(b.lower, b.upper)} style={{ fill: s.color ?? SERIES_COLORS[i % SERIES_COLORS.length], fillOpacity: 0.08 + 0.06 * b.alpha, stroke: "none" }} />),
-        )}
-        {series.map((s, i) => (
-          <path key={i} d={path(s.values)} style={{ fill: "none", stroke: s.color ?? SERIES_COLORS[i % SERIES_COLORS.length], strokeWidth: 1.8, strokeDasharray: s.dashed ? "5 4" : undefined }} />
-        ))}
+        {/* An inner drawing cuts off what leaves the axes: on a logarithmic axis, values close to zero. */}
+        <svg x={m.l} y={m.t - 1} width={W - m.l - m.r} height={H - m.t - m.b + 2} viewBox={`${m.l} ${m.t - 1} ${W - m.l - m.r} ${H - m.t - m.b + 2}`}>
+          {curves}
+        </svg>
         {hover !== null && <line x1={sx(times[hover])} x2={sx(times[hover])} y1={m.t} y2={H - m.b} className="plot-cursor" />}
       </svg>
       {hover !== null && (

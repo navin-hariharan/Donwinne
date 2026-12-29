@@ -45,15 +45,18 @@ export function tokenTrail(net: Net, sim: readonly SimStep[], from: number, upTo
   };
 
   let firings = 0;
+  const seen = new Set<string>();
   const last = Math.min(upTo, sim.length - 1);
-  for (let k = Math.max(0, from) + 1; k <= last; k++) {
+  // Back from the latest firing, where a transition's trail is strongest: its older firings add nothing.
+  for (let k = last; k > Math.max(0, from); k--) {
     const step = sim[k];
     const fired = step.transitionIds ?? (step.transitionId ? [step.transitionId] : []);
     if (!fired.length) continue; // a timed wait moves no tokens
     firings++;
     const s = full ? 1 : Math.max(MIN_STRENGTH, 1 - ((last - k) / FADE_OVER) * (1 - MIN_STRENGTH));
     for (const t of fired) {
-      if (!transitionIds.has(t)) continue;
+      if (!transitionIds.has(t) || seen.has(t)) continue;
+      seen.add(t);
       mark(t, s);
       for (const a of arcsOf.get(t) ?? []) {
         // Tokens travel along arcs that take them away or bring them; read, inhibitor, equal and

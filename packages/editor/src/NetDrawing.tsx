@@ -1,6 +1,6 @@
 import React, { useMemo, useRef } from "react";
 import type { Arc, CompiledNet, FTNode, Marking, Net, NetClass, Note, Place, Point, Transition } from "@pns/core";
-import { isColoured, showTokens, timeBase } from "@pns/core";
+import { initialMarking, isColoured, showTokens, timeBase } from "@pns/core";
 import { Box, NodeShape, PLACE_R, arcPathBetween, ftEdgePath, ftSize, nearBox, noteSize, parallelOffset, polylineMid, sameButLayout, shapeOf, shortName, transSize } from "./geometry";
 
 export interface Palette {
@@ -99,7 +99,8 @@ interface Props {
   viewport?: Box;
 }
 
-const TOKEN_DOTS: Record<number, [number, number][]> = {
+/** Where the tokens of a place are drawn; more than these are written as a number. */
+export const TOKEN_DOTS: Record<number, [number, number][]> = {
   1: [[0, 0]],
   2: [[-6, 0], [6, 0]],
   3: [[-6, 5], [6, 5], [0, -6]],
@@ -107,14 +108,36 @@ const TOKEN_DOTS: Record<number, [number, number][]> = {
   5: [[-7, -7], [7, -7], [0, 0], [-7, 7], [7, 7]],
 };
 
-function truncate(s: string, n: number) {
+export function truncate(s: string, n: number) {
   return s.length > n ? s.slice(0, n - 1) + "…" : s;
 }
 
-function formatAmount(n: number): string {
+export function formatAmount(n: number): string {
   if (Number.isInteger(n)) return String(n);
   if (Math.abs(n) >= 1000 || Math.abs(n) < 0.001) return n.toPrecision(3);
   return String(Math.round(n * 1000) / 1000);
+}
+
+/** What a place shows: a number of tokens, the amount in a continuous place, or coloured tokens as text. */
+export interface PlaceContent {
+  count: number;
+  amount: number | null;
+  text: string;
+}
+
+/** What the places hold in a marking, or at the start. `id` is that of the place that a ghost stands for. */
+export function placeContents(cn: CompiledNet, marking?: Marking | null): (p: Place, id?: string) => PlaceContent {
+  const compiled = new Map(cn.places.map((c) => [c.id, c]));
+  let initial: Marking | undefined;
+  return (p, id = p.id) => {
+    const c = compiled.get(id);
+    const held = c && marking ? marking[c.slot] : undefined;
+    if (cn.coloured) return { count: held?.size ?? 0, amount: null, text: held ? showTokens(cn, held) : p.marking.trim() };
+    let n = held ? held.size : Number(p.marking.trim() || 0);
+    // A marking such as N, or 2 * N.
+    if (Number.isNaN(n)) n = c ? (initial ??= initialMarking(cn))[c.slot].size : 0;
+    return c?.continuous || !Number.isInteger(n) ? { count: 0, amount: n, text: "" } : { count: n, amount: null, text: "" };
+  };
 }
 
 const labelStyle = (palette: Palette, size = 12): React.CSSProperties => ({
@@ -248,7 +271,8 @@ const PlaceView = React.memo(function PlaceView({ p, tokensText, count, amount, 
   );
 });
 
-function transitionSubLabel(netClass: NetClass, t: Transition): string {
+/** The line under a transition: its guard, firing interval, rate or note. */
+export function transitionSubLabel(netClass: NetClass, t: Transition): string {
   const parts: string[] = [];
   if (t.guard?.trim()) parts.push(`[${truncate(t.guard.trim(), 30)}]`);
   if (netClass === "timed" && t.interval) parts.push(`[${t.interval[0]}, ${t.interval[1]}]`);
@@ -349,6 +373,12 @@ function head(kind: Arc["kind"], tip: Point, angle: number, color: string, bg: s
 const HEAD_TRIM: Record<Arc["kind"], number> = { normal: 9, reset: 16, read: 8, inhibitor: 10, equal: 11, modifier: 0 };
 
 // Arcs get their end nodes rather than the whole net, so an edit elsewhere doesn't redraw every arc.
+/** What stands next to an arc: not a weight of 1, and only colours at reset and modifier arcs. */
+export function arcLabel(a: Arc, coloured: boolean): string {
+  const text = a.inscription.trim();
+  return coloured || (text !== "1" && a.kind !== "reset" && a.kind !== "modifier") ? text : "";
+}
+
 const ArcView = React.memo(function ArcView({ src, srcKind, tgt, tgtKind, bulge, a, palette, selected, error, interactive, coloured, highlight, freestyle, blocks, trail, labelMin = 0 }: {
   trail?: number;
   src: NodeShape["node"];
@@ -380,8 +410,8 @@ const ArcView = React.memo(function ArcView({ src, srcKind, tgt, tgtKind, bulge,
   const end = { x: prev.x + (tip.x - prev.x) * k, y: prev.y + (tip.y - prev.y) * k };
   const d = [...pts.slice(0, -1), end].map((p, i) => `${i ? "L" : "M"}${p.x},${p.y}`).join(" ");
   const color = selected ? palette.selected : error || blocks ? palette.error : a.color ?? palette.nodeStroke;
-  const label = a.inscription.trim();
-  const showLabel = label && a.kind !== "modifier" && !(!coloured && label === "1") && 11.5 >= labelMin;
+  const label = arcLabel(a, coloured);
+  const showLabel = label && 11.5 >= labelMin;
   const mid = polylineMid(pts);
   // Push the label off the line far enough that its box clears it, whatever the arc's angle.
   const shown = truncate(label, 40);
@@ -651,7 +681,7 @@ export const NetDrawing = React.memo(function NetDrawing({ net, cn, palette, mar
   const errs = errorIds ?? NONE;
   const hl = highlight ?? NONE;
   const gh = ghosts ?? NONE;
-  const slotOf = useMemo(() => new Map(cn.places.map((p) => [p.id, p.slot])), [cn]);
+  const contentOf = useMemo(() => placeContents(cn, marking), [cn, marking]);
   const coloured = isColoured(net.netClass);
   const freestyle = net.netClass === "freestyle";
   const realId = (id: string) => (id.startsWith("ghost:") ? id.slice(6) : id);
@@ -727,23 +757,7 @@ export const NetDrawing = React.memo(function NetDrawing({ net, cn, palette, mar
       <g>
         {net.places.map((p) => {
           if (viewport && !nearBox(viewport, p.x, p.y, reach(p))) return null;
-          let count = 0;
-          let amount: number | null = null;
-          let text = "";
-          const slot = slotOf.get(realId(p.id));
-          const continuous = slot !== undefined && cn.places[slot]?.continuous;
-          if (marking && slot !== undefined) {
-            const m = marking[slot];
-            count = m?.size ?? 0;
-            if (continuous) amount = count;
-            else text = coloured && m ? showTokens(cn, m) : "";
-          } else if (coloured) {
-            text = p.marking.trim();
-          } else {
-            const v = Number(p.marking.trim() || 0) || 0;
-            if (continuous || !Number.isInteger(v)) amount = v;
-            else count = v;
-          }
+          const { count, amount, text } = contentOf(p, realId(p.id));
           return (
             <PlaceView
               key={p.id}

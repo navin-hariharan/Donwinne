@@ -13,7 +13,7 @@
 //   sequence of the model, or of the slice when only the slice could be checked), which is how the
 //   figure's "no" arrow leads back to the modelling stage.
 //
-// Pure functions of the net: the dialog in Analysis.tsx shows the result, the tests check it.
+// Pure functions of the net: the dialog in SlicingDialog.tsx shows the result, the tests check it.
 
 import { Net, isAmbient, isColoured } from "@pns/core";
 import {
@@ -153,7 +153,7 @@ export interface FrameworkResult {
   notes: string[];
 }
 
-interface FrameworkOptions {
+export interface FrameworkOptions {
   /** CTL formulas over the unfolded names (p, p[c], t<x=c>); their places form the criterion. */
   formulas: string[];
   /** Extra criterion places, by name. */
@@ -235,7 +235,7 @@ function toTrace(res: CtlResult, on: FrameworkTrace["on"], replayable = true): F
   if (!t) return undefined;
   // A slice trace replays on the opened slice, whose transitions keep the unfolded ids.
   const steps = on === "slice" ? t.steps.map((st) => ({ ...st, transitions: st.transitions.map((r) => ({ ...r, elementIds: [r.id], baseName: undefined, colour: undefined })) })) : t.steps;
-  return { kind: t.kind, on, explanation: t.explanation, steps, replayable, last: t.markings.at(-1) ?? {}, loopsBackTo: t.loopsBackTo, endsInDeadlock: t.endsInDeadlock };
+  return { kind: t.kind, on, explanation: t.explanation, steps, replayable, last: t.markings[t.markings.length - 1] ?? {}, loopsBackTo: t.loopsBackTo, endsInDeadlock: t.endsInDeadlock };
 }
 
 const known = (v: string): v is "true" | "false" => v === "true" || v === "false";

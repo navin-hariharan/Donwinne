@@ -261,7 +261,7 @@ class SliceStructure {
   readonly cond: number[][];
   /** Places whose marking t can change (with the net change, or NaN when unknown). */
   readonly change: Map<number, number>[];
-  /** Places t needs tokens on (normal, read and equal arcs of positive weight): Alg. 8's •t. */
+  /** Places t needs tokens on (normal, read and equal arcs of constant positive weight): Alg. 8's •t. */
   readonly positive: number[][];
   /** Normal output places (t•). */
   readonly outputs: number[][];
@@ -275,7 +275,7 @@ class SliceStructure {
   readonly changers: number[][];
   /** Transitions with any arc at p (•p ∪ p•). */
   readonly around: number[][];
-  /** Places tested in a non-monotone way: inhibitor or equal arcs, capacities, marking-dependent weights. */
+  /** Places tested in a non-monotone way: inhibitor or equal arcs, capacities, places a marking-dependent weight reads. */
   readonly nonMonotone: Uint8Array;
   /** Transitions with marking-dependent weights. */
   readonly variable: Uint8Array;
@@ -302,17 +302,24 @@ class SliceStructure {
     for (const a of pt.arcs) {
       const { place: p, transition: t } = a;
       touched[t].add(p);
-      if (a.weight === null) variable[t] = 1;
+      if (a.weight === null) {
+        // The effect of t depends on the exact markings of the places that the weight reads.
+        variable[t] = 1;
+        for (const q of a.reads ?? pt.places.keys()) {
+          cond[t].add(q);
+          nonMonotone[q] = 1;
+        }
+      }
       if (a.dir === "in") {
         cond[t].add(p);
         if (a.kind === "normal") {
           change[t].set(p, (change[t].get(p) ?? 0) - (a.weight ?? NaN));
-          if (a.weight === null || a.weight > 0) positive[t].add(p);
+          if (a.weight) positive[t].add(p);
         } else if (a.kind === "read") {
-          if (a.weight === null || a.weight > 0) positive[t].add(p);
+          if (a.weight) positive[t].add(p);
         } else if (a.kind === "equal") {
           nonMonotone[p] = 1;
-          if (a.weight === null || a.weight > 0) positive[t].add(p);
+          if (a.weight) positive[t].add(p);
         } else if (a.kind === "inhibitor") nonMonotone[p] = 1;
         else if (a.kind === "reset") change[t].set(p, NaN);
       } else {
@@ -330,12 +337,6 @@ class SliceStructure {
         }
     // Modulo nets wrap token counts: nothing is monotone.
     if (pt.modulus) nonMonotone.fill(1);
-    // Marking-dependent weights may read any place.
-    for (let t = 0; t < nT; t++)
-      if (variable[t]) {
-        for (let p = 0; p < nP; p++) cond[t].add(p);
-        nonMonotone.fill(1);
-      }
     const producers = Array.from({ length: nP }, () => new Set<number>());
     const changers = Array.from({ length: nP }, () => new Set<number>());
     const around = Array.from({ length: nP }, () => new Set<number>());
@@ -625,11 +626,14 @@ function nonReadingClosure(s: SliceStructure, crit: { places: number[]; transiti
   return c;
 }
 
+/** The places a property looks at: the criterion places and those its transitions (fireable) depend on. */
+const observed = (s: SliceStructure, crit: { places: number[]; transitions: number[] }): Set<number> => new Set([...crit.places, ...crit.transitions.flatMap((t) => s.cond[t])]);
+
 /** Alg. 2, safety slicing: non-reading transitions of the criterion, then only transitions adding tokens. */
 function safety(s: SliceStructure, crit: { places: number[]; transitions: number[] }): Core {
   const c = seed(s, crit);
   const done = new Uint8Array(s.nP);
-  for (const p of crit.places) {
+  for (const p of observed(s, crit)) {
     done[p] = 1;
     for (const t of s.changers[p]) if (c.T.add(t)) c.P.addAll(s.cond[t]);
   }
@@ -846,6 +850,12 @@ interface Draft {
 }
 
 function draft(pt: PTNet, core: Core): Draft {
+  // A marking-dependent weight keeps its value only with every place it reads.
+  for (const a of pt.arcs)
+    if (a.weight === null && core.T.has[a.transition]) {
+      core.P.add(a.place);
+      core.P.addAll(a.reads ?? pt.places.keys());
+    }
   const places = core.P.sorted();
   const transitions = core.T.sorted();
   const arcs = pt.arcs.filter((a) => core.P.has[a.place] && core.T.has[a.transition]).map((a) => ({ ...a }));
@@ -858,7 +868,7 @@ function draft(pt: PTNet, core: Core): Draft {
  * λ(p, t) = λ(t, p'), |p•| = 1, p and p' not in the criterion), moving p's tokens and incoming
  * arcs to p'. As in Alg. 4, •, • and |p•| are taken in the slice: a transition outside the slice
  * that reads p (a reading transition the slice dropped) does not stop the merge. Criterion places
- * and transitions are never merged. Extra conditions keep the merge sound for the arcs the
+ * and transitions are never merged, nor are the places a criterion transition depends on. Extra conditions keep the merge sound for the arcs the
  * algorithm was not written for: t has no other arcs, neither place has a capacity, p has no reset,
  * read, inhibitor or equal arcs in the slice, p's tokens and incoming weights are multiples of t's
  * weight, and p' is only tested monotonically in the slice. The merge makes p's tokens count on p'
@@ -867,7 +877,7 @@ function draft(pt: PTNet, core: Core): Draft {
  * net, so p' must have none.
  */
 function mergeNeutral(s: SliceStructure, pt: PTNet, d: Draft, crit: { places: number[]; transitions: number[] }, merges: SliceMerge[]): boolean {
-  const critP = new Set(crit.places);
+  const critP = observed(s, crit);
   const critT = new Set(crit.transitions);
   const byT = new Map<number, PTArc[]>();
   const byP = new Map<number, PTArc[]>();
@@ -951,9 +961,10 @@ function dropConstant(s: SliceStructure, d: Draft, crit: { places: number[]; tra
   const critP = new Set(crit.places);
   const byP = new Map<number, PTArc[]>();
   for (const a of d.arcs) (byP.get(a.place) ?? byP.set(a.place, []).get(a.place)!).push(a);
+  const read = new Set(d.arcs.flatMap((a) => (a.weight === null ? (a.reads ?? d.places) : [])));
   const drop = new Set<number>();
   for (const p of d.places) {
-    if (critP.has(p) || s.capped[p]) continue;
+    if (critP.has(p) || s.capped[p] || read.has(p)) continue;
     // Transitions outside the slice that change p (possible for the monotone algorithms) keep it.
     if (s.changers[p].some((t) => !coreT[t])) continue;
     const arcs = byP.get(p) ?? [];
@@ -1105,7 +1116,7 @@ export function sliceNet(pt: PTNet, criterion: SlicingCriterion, opts: SliceOpti
   const info = SLICING_ALGORITHMS.find((a) => a.id === algorithm);
   if (!info) throw new Error(`Unknown slicing algorithm "${algorithm}"`);
   if (!crit.places.length && !crit.transitions.length && algorithm !== "forward") notes.push("The criterion is empty, so the slice is empty.");
-  if (s.variable.some((v) => v)) notes.push("Some arcs have marking-dependent weights; the transitions with them depend on every place, which keeps the slice large.");
+  if (s.variable.some((v) => v)) notes.push("Some arcs have marking-dependent weights; the slice follows every place these weights read.");
   let core: Core;
   switch (algorithm) {
     case "backward":
@@ -1154,7 +1165,7 @@ export function sliceNet(pt: PTNet, criterion: SlicingCriterion, opts: SliceOpti
     if (core.T.list.length < before) notes.push(`${before - core.T.list.length} transition${before - core.T.list.length === 1 ? "" : "s"} that can never fire left out.`);
     // Places now attached to no kept transition and not in the criterion can go too.
     const used = new Set<number>(crit.places);
-    for (const t of core.T.list) for (const p of s.touched[t]) used.add(p);
+    for (const t of core.T.list) for (const p of [...s.touched[t], ...s.cond[t]]) used.add(p);
     const P = new WorkSet(s.nP);
     for (const p of core.P.list) if (used.has(p)) P.add(p);
     core = { P, T: core.T };
@@ -1344,11 +1355,10 @@ export function sliceToNet(slice: NetSlice, name?: string): Net {
   const arcById = new Map(work.arcs.map((a) => [a.id, a]));
   const places: Place[] = [];
   pt.slotMembers.forEach((members, i) => {
-    members.forEach((id, k) => {
+    for (const id of members) {
       const src = placeById.get(id);
-      if (!src) return;
-      places.push({ ...src, marking: k === 0 ? String(pt.m0[i]) : src.marking });
-    });
+      if (src) places.push({ ...src, marking: String(pt.m0[i]) });
+    }
   });
   const transitions: Transition[] = pt.transitions.map((t) => transById.get(t.id)).filter((t): t is Transition => !!t);
   const arcs: Arc[] = [];
@@ -1386,7 +1396,7 @@ export function sliceToNet(slice: NetSlice, name?: string): Net {
 
 /** One change between two versions of a net, by element name. */
 export interface NetChange {
-  kind: "place added" | "place removed" | "marking changed" | "capacity changed" | "transition added" | "transition removed" | "arc added" | "arc removed" | "arc changed";
+  kind: "place added" | "place removed" | "marking changed" | "capacity changed" | "transition added" | "transition removed" | "arc added" | "arc removed" | "arc changed" | "modulus changed";
   /** Names of the places and transitions involved. */
   places: string[];
   transitions: string[];
@@ -1405,10 +1415,14 @@ export interface EvolutionResult {
 }
 
 const arcKey = (pt: PTNet, a: PTArc) => `${a.dir}|${a.kind}|${pt.places[a.place].name}|${pt.transitions[a.transition].name}`;
+/** The weight of an arc, the same text for equal weights only (marking-dependent ones included). */
+const weightKey = (a: PTArc) => (a.weight === null ? `(${a.definition ?? a.text ?? a.arcId})` : String(a.weight));
 
 /** The changes between two versions of a net (places, markings, capacities, transitions and arcs, by name). */
 export function netChanges(before: PTNet, after: PTNet): NetChange[] {
   const out: NetChange[] = [];
+  if (before.modulus !== after.modulus)
+    out.push({ kind: "modulus changed", places: [], transitions: [], text: `Tokens counted modulo: ${before.modulus ?? "none"} → ${after.modulus ?? "none"}` });
   const bp = new Map(before.places.map((p, i) => [p.name, i]));
   const ap = new Map(after.places.map((p, i) => [p.name, i]));
   for (const [n, i] of bp) {
@@ -1424,13 +1438,14 @@ export function netChanges(before: PTNet, after: PTNet): NetChange[] {
   const at = new Set(after.transitions.map((t) => t.name));
   for (const n of bt) if (!at.has(n)) out.push({ kind: "transition removed", places: [], transitions: [n], text: `Transition ${n} removed` });
   for (const n of at) if (!bt.has(n)) out.push({ kind: "transition added", places: [], transitions: [n], text: `Transition ${n} added` });
+  // Parallel arcs are compared together: `w` decides, `text` is what the reader sees.
   const weights = (pt: PTNet) => {
-    const m = new Map<string, { w: string; a: PTArc }>();
+    const m = new Map<string, { w: string; text: string; a: PTArc }>();
     for (const a of pt.arcs) {
       const k = arcKey(pt, a);
       const old = m.get(k);
-      const w = a.weight === null ? "expr" : String(a.weight);
-      m.set(k, { w: old ? `${old.w}+${w}` : w, a });
+      const text = a.weight === null ? (a.text ?? "expression") : String(a.weight);
+      m.set(k, { w: old ? `${old.w}+${weightKey(a)}` : weightKey(a), text: old ? `${old.text}+${text}` : text, a });
     }
     return m;
   };
@@ -1440,7 +1455,8 @@ export function netChanges(before: PTNet, after: PTNet): NetChange[] {
   for (const [k, v] of bw) {
     const o = aw.get(k);
     if (!o) out.push({ kind: "arc removed", ...describe(before, v.a), text: `Arc ${v.a.label} (${v.a.kind}) removed` });
-    else if (o.w !== v.w) out.push({ kind: "arc changed", ...describe(after, o.a), text: `Arc ${o.a.label}: weight ${v.w} → ${o.w}` });
+    else if (o.w !== v.w)
+      out.push({ kind: "arc changed", ...describe(after, o.a), text: o.text === v.text ? `Arc ${o.a.label}: a constant or function in its weight ${o.text} changed` : `Arc ${o.a.label}: weight ${v.text} → ${o.text}` });
   }
   for (const [k, v] of aw) if (!bw.has(k)) out.push({ kind: "arc added", ...describe(after, v.a), text: `Arc ${v.a.label} (${v.a.kind}) added` });
   return out;
@@ -1461,17 +1477,18 @@ export function evolutionImpact(before: PTNet, after: PTNet, criterion: SlicingC
     transitions: new Set([...sl.transitions, ...sl.merges.map((m) => m.transition), ...sl.parallel.map((x) => x.removed)].map((t) => pt.transitions[t].name)),
   });
   const inSlice = [names(sb, before), names(sa, after)];
-  const relevant = changes.filter((c) => inSlice.some((n) => c.places.some((p) => n.places.has(p)) || c.transitions.some((t) => n.transitions.has(t))));
+  const relevant = changes.filter((c) => c.kind === "modulus changed" || inSlice.some((n) => c.places.some((p) => n.places.has(p)) || c.transitions.some((t) => n.transitions.has(t))));
   // Equal slices give equal verdicts for every property the algorithm preserves.
   return { verdict: sameSlice(sb.pt, sa.pt) ? "preserved" : "recheck", changes, relevant, before: sb, after: sa };
 }
 
 function sameSlice(a: PTNet, b: PTNet): boolean {
+  if (a.modulus !== b.modulus) return false;
   if (a.places.length !== b.places.length || a.transitions.length !== b.transitions.length || a.arcs.length !== b.arcs.length) return false;
   const pa = a.places.map((p, i) => `${p.name}=${a.m0[i]}/${a.capacity[i] ?? ""}`).sort();
   const pb = b.places.map((p, i) => `${p.name}=${b.m0[i]}/${b.capacity[i] ?? ""}`).sort();
   if (pa.join() !== pb.join()) return false;
-  const ka = a.arcs.map((x) => `${arcKey(a, x)}=${x.weight}`).sort();
-  const kb = b.arcs.map((x) => `${arcKey(b, x)}=${x.weight}`).sort();
+  const ka = a.arcs.map((x) => `${arcKey(a, x)}=${weightKey(x)}`).sort();
+  const kb = b.arcs.map((x) => `${arcKey(b, x)}=${weightKey(x)}`).sort();
   return ka.join() === kb.join();
 }

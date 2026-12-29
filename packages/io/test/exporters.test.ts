@@ -40,7 +40,7 @@ function reaction(netClass: Net["netClass"] = "stochastic"): Net {
 
 describe("ANDL", () => {
   it("writes a stochastic net", () => {
-    expect(exportAndl(reaction())).toBe(`xspn [reaction]
+    expect(exportAndl(reaction())).toBe(`spn [reaction]
 {
 constants:
   parameter:
@@ -65,7 +65,7 @@ transitions:
 
   it("writes every arc kind of an extended net", () => {
     const text = exportAndl(xptNet());
-    expect(text.startsWith("xpn [All arc kinds]")).toBe(true);
+    expect(text.startsWith("xpn [All_arc_kinds]")).toBe(true);
     expect(text).toContain("  t\n    : [p >= 2] & [p < 3] & [p = 5]\n    : [p - 1] & [p = 0] & [q + 1]\n    ;");
   });
 
@@ -78,7 +78,8 @@ transitions:
     expect(text).toMatch(/^hpn /);
     expect(text).toContain("places:\n  discrete:\n    A = N;\n    B = 4;\n    E = 1;\n  continuous:\n    C = 0;");
     expect(text).toContain("  immediate:\n    fast\n      : \n      : \n      : 1\n      ;");
-    expect(text).toContain("  continuous:\n    flow\n      : \n      : \n      : k * C\n      ;");
+    // Other tools only let a rate use places that are joined to the transition: C gets a modifier arc.
+    expect(text).toContain("  continuous:\n    flow\n      : [C]\n      : \n      : k*C\n      ;");
   });
 
   it("round-trips through importAndl", () => {
@@ -144,7 +145,7 @@ transitions:
     ["a coloured place in an uncoloured net", "spn [x] { places: Dot P = 1; }", /looks like a coloured place/],
     ["a missing brace", "pn [x] places: P = 1;", /expected "\{"/],
     ["an unknown place", "pn [x] { places: P; transitions: T : : [Q + 1] ; }", /unknown place "Q"/],
-    ["a bad update", "pn [x] { places: P; transitions: T : : [P = 3] ; }", /only resets to 0/],
+    ["a bad update", "pn [x] { places: P; transitions: T : : [P * 3] ; }", /cannot read the update "\[P \* 3\]" of "T"/],
     ["a duplicate place", "pn [x] { places: P; P; }", /declared twice/],
   ])("rejects %s", (_, text, message) => {
     expect(() => importAndl(text)).toThrow(message);
@@ -162,14 +163,14 @@ describe("CANDL", () => {
     const net = colouredNet();
     const text = exportCandl(net);
     expect(text.startsWith("colxpn [Philosophers]\n{\n")).toBe(true);
-    expect(text).toContain("colorsets:\n  Dot Dot = {dot};\n  Enum Phil = {ph1,ph2,ph3};\n  Int Small = {0..4};\n  Prod Pair = PROD(Phil,Small);");
-    expect(text).toContain("constants:\n  all:\n    Phil first = ph1;\n    bool lim = 2 < 3;");
+    expect(text).toContain("colorsets:\n  Dot = {dot};\n  enum Phil = {ph1,ph2,ph3};\n  Small = {0..4};\n  Pair = PROD(Phil,Small);");
+    // Constants are numbers in CANDL: "first" (a colour) and "lim" (a truth value) are written as what they stand for.
+    expect(text).toContain("{\nconstants:\ncolorsets:");
     expect(text).toContain("variables:\n  Phil : x;\n  Small : n;");
-    expect(text).toContain("  Phil think = all();");
-    expect(text).toContain("  Pair eat;");
+    expect(text).toContain("  Phil think = 1`all;");
+    expect(text).toContain("  Pair eat = 0`all;");
     expect(text).toContain("  Dot token = 1`dot;");
-    expect(text).toContain(": [x <> first & n < 3] & [token >= {1`dot}]");
-    expect(text).toContain(": [think - {x}] & [eat + {1`(x, n)++1`(succ(x), n)}]");
+    expect(text).toContain("  go {[x!=ph1 & n<3]}\n    : [token >= {1`dot}]\n    : [think - {x}] & [eat + {1`(x,n)++1`(+x,n)}]\n    ;");
   });
 
   it("writes coloured stochastic nets with rates", () => {
@@ -177,7 +178,7 @@ describe("CANDL", () => {
     net.netClass = "colouredStochastic";
     net.arcs = net.arcs.filter((a) => a.kind === "normal");
     net.transitions[0].rate = "MassAction(2)";
-    expect(exportCandl(net)).toMatch(/^colspn [\s\S]*  stochastic:\n    go\n[\s\S]*: MassAction\(2\)\n      ;/);
+    expect(exportCandl(net)).toMatch(/^colspn [\s\S]*  stochastic:\n    go \{[^\n]*\}\n[\s\S]*: MassAction\(2\)\n      ;/);
   });
 
   it("refuses uncoloured nets", () => {
@@ -187,24 +188,25 @@ describe("CANDL", () => {
 
 describe("LoLA", () => {
   it("writes places, the initial marking and transitions", () => {
+    // A and E are path quantifiers in LoLA's formulas, which could not name such a place.
     expect(exportLola(reaction())).toBe(`{ reaction }
-PLACE A, B, C, E;
-MARKING A : 3, B : 4, E : 1;
+PLACE A_, B, C, E_;
+MARKING A_ : 3, B : 4, E_ : 1;
 TRANSITION r1
-  CONSUME A : 1, B : 2, E : 1;
-  PRODUCE E : 1, C : 1;
+  CONSUME A_ : 1, B : 2, E_ : 1;
+  PRODUCE E_ : 1, C : 1;
 `);
   });
 
   it("groups places by capacity and merges logical places", () => {
     const net = reaction("pt");
-    net.places[1].capacity = 5;
+    net.places[2].capacity = 5;
     net.places.push({ id: "a2", name: "A", x: 0, y: 0, marking: "N", logical: true });
     net.places[0].logical = true;
     net.arcs.push({ id: "5", source: "t", target: "a2", kind: "normal", inscription: "1" });
     const text = exportLola(net);
-    expect(text).toContain("PLACE A, C, E; SAFE 5: B;");
-    expect(text).toContain("PRODUCE E : 1, C : 1, A : 1;");
+    expect(text).toContain("PLACE A_, B, E_; SAFE 5: C, C_free;\nMARKING A_ : 3, B : 4, E_ : 1, C_free : 5;");
+    expect(text).toContain("CONSUME A_ : 1, B : 2, E_ : 1, C_free : 1;\n  PRODUCE E_ : 1, C : 1, A_ : 1;");
   });
 
   it("refuses inhibitor arcs, fractional markings and continuous nets", () => {
@@ -225,14 +227,17 @@ describe("TINA", () => {
     net.transitions[0].interval = ["1", "inf"];
     net.transitions.push({ id: "u", name: "r 2", x: 0, y: 0, interval: ["0.5", "2"] });
     net.arcs.push({ id: "5", source: "c", target: "u", kind: "inhibitor", inscription: "2" });
-    expect(exportTina(net)).toBe(`net reaction
-tr r1 [1,w[ A B*2 E?1 -> C
-tr r_2 [0.5,2] C?-2 ->
+    // TINA only knows whole numbers as times.
+    const warnings: string[] = [];
+    expect(exportTina(net, (w) => warnings.push(w))).toBe(`net reaction
+tr r1 [2,w[ A B*2 E?1 -> C
+tr r_2 [1,4] C?-2 ->
 pl A (3)
 pl B (4)
 pl C
 pl E (1)
 `);
+    expect(warnings).toEqual(["TINA only knows whole numbers as times, so all times in the file were multiplied by 2."]);
   });
 
   it("omits the default interval and braces odd net names", () => {
@@ -287,7 +292,8 @@ describe("PRISM", () => {
   it("writes a CTMC with bounded places and mass-action rates", () => {
     expect(exportPrism(reaction())).toBe(`ctmc
 
-const int Max = 100;
+// Places without a capacity hold at most Max tokens here.
+const int Max = 8;
 const double k = 0.5;
 const int N = 3;
 
@@ -296,7 +302,7 @@ module reaction
   B : [0..Max] init 4;
   C_ : [0..Max] init 0;
   E_ : [0..Max] init 1;
-  [r1] (A_ >= 1) & (B >= 2) & (E_ >= 1) & (C_ <= Max - 1) -> (k) * A_ * (B * (B - 1) / 2) * E_ : (A_' = A_ - 1) & (B' = B - 2) & (C_' = C_ + 1);
+  [r1] (A_ >= 1) & (B >= 2) & (E_ >= 1) & (C_ <= Max - 1) -> k * A_ * (B * (B - 1) / 2) * E_ : (A_' = A_ - 1) & (B' = B - 2) & (C_' = C_ + 1);
 endmodule
 `);
   });
@@ -322,7 +328,7 @@ endmodule
     expect(() => exportPrism(net)).toThrow(/only have exponentially timed/);
     const big = reaction();
     big.places[0].marking = "200";
-    expect(() => exportPrism(big)).toThrow(/exceeds its bound 100/);
+    expect(() => exportPrism(big, { bound: 100 })).toThrow(/exceeds its bound 100/);
   });
 });
 
@@ -334,7 +340,7 @@ describe("SBML", () => {
     expect(parser.parseFromString(xml, "text/xml").documentElement?.nodeName).toBe("sbml");
     expect(xml).toContain('<sbml xmlns="http://www.sbml.org/sbml/level2/version4" level="2" version="4">');
     expect(xml).toContain('<species id="A" name="A" compartment="compartment" initialAmount="3" hasOnlySubstanceUnits="true"/>');
-    expect(xml).toContain('<parameter id="k" name="k" value="0.5" constant="true"/>');
+    expect(xml).toContain('<parameter id="k" name="k" value="0.5" units="dimensionless" constant="true"/>');
     expect(xml).toContain('<speciesReference species="B" stoichiometry="2"/>');
     expect(xml).toContain('<modifierSpeciesReference species="E"/>');
     expect(xml.replace(/\s+/g, "")).toContain(

@@ -58,8 +58,8 @@ On a desktop-sized window the menus sit in the menu bar. On narrower screens a *
 | Open… | Ctrl+O | Opens any file Donwinne can read: its own `.pns.json`, Snoopy files, PNML, ANDL / CANDL and the other formats under [File formats](file-formats.md). |
 | Save | Ctrl+S | Saves to the current file, or asks for a name the first time. |
 | Save as… | Ctrl+Shift+S | Saves under a new name. The suggested name is `<net name>.pns.json`. |
-| Import (Snoopy, PNML, ANDL)… | | Reads a model written by another tool: Snoopy files, PNML, ANDL, CANDL or a DNF fault tree. |
-| Export as ▸ | | Lists the formats that can hold this kind of net. A format that cannot hold this particular net is greyed out with the reason underneath. |
+| Import (Snoopy, PNML, ANDL)… | | Reads a model written by another tool: Snoopy files, PNML, ANDL, CANDL or a DNF fault tree. If something could not be read exactly, a message says what. |
+| Export as ▸ | | Lists the formats that can hold this kind of net. A format that cannot hold this particular net is greyed out with the reason underneath. After the export a message says what the file does not hold, if anything. |
 | Print… | Ctrl+P | Prints the current page of the drawing. |
 | Examples ▸ | | Opens one of the bundled example models. |
 
@@ -167,8 +167,8 @@ When the net class allows more than one kind of arc, the arc tool shows a small 
 | 1 | Normal | Consumes tokens from the place, or produces them into it. |
 | 2 | Read | Needs the tokens in the place but does not consume them. |
 | 3 | Inhibitor | Blocks the transition while the place holds at least this many tokens (of the given colour). |
-| 4 | Reset | Empties the place when the transition fires; never blocks it. |
-| 5 | Equal | Enables the transition only when the place holds exactly this many tokens. |
+| 4 | Reset | Empties the place when the transition fires (in a coloured net only of the colours given); never blocks it. |
+| 5 | Equal | Enables the transition only when the place holds exactly this many tokens (in a coloured net of each colour given). |
 | 6 | Modifier | Lets the place's marking appear in the transition's rate without testing or changing it. |
 
 The keys work anywhere on the canvas: they choose the kind and switch to the arc tool. In a place/transition net only normal arcs are offered, but if you draw a read, inhibitor, reset or equal arc anyway (with keys 2 to 5, or by changing an arc's type), the net becomes an extended net and a message says "Switched to an extended net to allow this arc type". Which kinds each class allows is listed in [Net classes](net-classes.md#arc-types).
@@ -260,7 +260,7 @@ The properties panel offers the same **Arrange** buttons and colours for a multi
 
 **Copy** (Ctrl+C) remembers the selected places, transitions, notes and fault tree nodes, plus the arcs (or fault tree connections) between them. A copied subnet takes its whole contents with it. **Paste** (Ctrl+V) puts a copy on the current page, centred on the mouse pointer (pasting again without moving the mouse steps it down and to the right, so copies do not stack); **Duplicate** (Ctrl+D) copies and pastes in one go, shifted by 30 units. Pasted nodes whose names are already taken get the first free numbered name, so `buffer` becomes `buffer_2`, then `buffer_3`, and a copy of `buffer_2` becomes `buffer_3` rather than `buffer_2_2`. Logical places keep their names, because a logical place is meant to appear several times.
 
-The clipboard lives inside the app: it works between pages and between models in the same window, but not with other programs. Petri net nodes cannot be pasted into a fault tree, nor fault tree nodes into a Petri net.
+The clipboard lives inside the app: it works between pages and between models in the same window, but not with other programs. Petri net nodes cannot be pasted into a fault tree, nor fault tree nodes into a Petri net. Between Petri nets of different classes, what is pasted takes the form of the new class, as when you [switch class](net-classes.md#switching-class). Arcs of a kind that the class does not have are left out, and a message says how many; a place/transition net becomes an extended net instead.
 
 ## Auto layout
 
@@ -336,7 +336,7 @@ The properties panel shows the details of what is selected. On a desktop it is d
 | Nothing (the net) | Name, Net class, Modulus (modulo nets), element counts, Description, and the [declarations](net-classes.md#declarations). |
 | Place | Name; Colour set (coloured nets); Initial marking (or Initial amount in continuous nets) with − and + buttons; Continuous place (hybrid nets); Fixed (continuous places); Capacity; Logical place; Gluing (ambient nets); colour; Comment. |
 | Transition | Name; Guard (coloured nets); Kind and Rate function / Weight / Delay / Schedule (stochastic, continuous and hybrid nets); Firing interval (timed nets); Note and Sound (music nets); Draw horizontally; colour; Comment. |
-| Arc | Type; Weight (or Inscription in coloured nets); Remove N bend points; Reverse direction; Line colour. |
+| Arc | Type; Weight (or Inscription in coloured nets; Colours for reset and modifier arcs there, where nothing means all colours); Remove N bend points; Reverse direction; Line colour. |
 | Note | Text and colour. |
 | Subnet | Name, Open subnet, Ungroup. |
 | Several items | Arrange buttons, colours, Group into subnet, Delete selection. When they are all places, all transitions or all arcs, their shared fields too (for example marking, capacity, rate, guard or weight): a field whose values differ shows *(mixed)*, and a change applies to all of them as one undo step. |
@@ -374,7 +374,7 @@ Cells can be edited in place, and clicking a row selects the element on the canv
 ## Undo, auto-save and themes
 
 - **Undo and redo** keep the last 300 steps. Typing in one field counts as a single step if you pause for less than 1.5 seconds. Undo is not available while the token game runs.
-- **Auto-save:** the model is saved in the browser's local storage a moment after every change, and comes back when you open the app again in the same browser. This is a safety net, not a replacement for **Save**: the undo history is not kept, and clearing site data removes it. In the browser, closing the tab with unsaved changes asks for confirmation; the desktop app asks before closing the window.
+- **Auto-save:** the model is saved in the browser's local storage a moment after every change, and comes back when you open the app again in the same browser, with its file name and the dot for unsaved changes. This is a safety net, not a replacement for **Save**: the undo history is not kept, and clearing site data removes it. In the browser, closing the tab with unsaved changes asks for confirmation; the desktop app asks before closing the window.
 - **Preferences** such as the theme, snap to grid, the overview map, sound and panel sizes are remembered too.
 - **Themes:** choose **Light theme**, **Dark theme** or **Match system** in the View menu, or use the sun/moon button in the top bar.
 
@@ -504,4 +504,4 @@ The desktop app is the same editor in its own window, with native menus and file
 - **Analyse:** Token Game, Reachability Graph…, Net Properties and Invariants…, Model Checking (CTL)…, Slice the Net…, Unfold to an Uncoloured Net, and an **Ambient** submenu (with Framework Pipeline…).
 - **Help:** Docs (F1), Quick Guide, Edition (Production or Experimental), Check for Updates…, Install Updates Automatically and About Donwinne.
 
-The desktop app opens `.pns.json` files and the Snoopy, PNML, ANDL and CANDL extensions from your file manager, asks before closing a window with unsaved changes, and has a minimum window size of 640 × 540. Printing prints the canvas directly instead of opening a separate window.
+The desktop app opens `.pns.json` files and the Snoopy, PNML, ANDL and CANDL extensions from your file manager with **Open with**, asks before closing a window with unsaved changes, and has a minimum window size of 640 × 540. Printing prints the canvas directly instead of opening a separate window.

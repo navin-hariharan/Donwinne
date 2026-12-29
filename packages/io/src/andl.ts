@@ -1,460 +1,493 @@
-// ANDL / CANDL: Snoopy's abstract net description language (also read by Charlie, Marcie and Spike).
+// ANDL and CANDL, the abstract net description languages of Snoopy, which Charlie, Marcie and Spike
+// read as well. ANDL is for uncoloured nets, CANDL for coloured ones.
 //
-//   spn [name]
-//   {
-//   constants:
-//     all:
-//       double k = 0.5;
-//   places:
-//     P = 3;
-//   transitions:
-//     stochastic:
-//       T
-//         : [Q >= 1]             conditions (read [P >= n], inhibitor [P < n], equal [P = n])
-//         : [P - 1] & [R + 1]    updates (reset [P = 0])
-//         : MassAction(k)        rate / weight / delay (quantitative nets only)
-//         ;
-//   }
+//   spn [name]                            colspn [name]
+//   {                                     {
+//   constants:                            constants:
+//     parameter:                            parameter:
+//       double k = 0.5;                       double k = 0.5;
+//   places:                               colorsets:
+//     P = 3;                                Dot = {dot};
+//     Q{fix} = 1;                           enum Kind = {a,b};
+//   transitions:                            Slot = {1..5};
+//     stochastic:                           Pair = PROD(Kind,Slot);
+//       T                                   Low = Slot[x<3];
+//         : [Q >= 1]                      variables:
+//         : [P - 1] & [R + 1]               Slot : x;
+//         : MassAction(k)                 colorfunctions:
+//         ;                                 bool low(Slot x) { x<3 };
+//   }                                     places:
+//                                           discrete:
+//                                             Slot P = 2`1++1`3;
+//                                             Slot R = 0`all;
+//                                         transitions:
+//                                           stochastic:
+//                                             T {[low(x)]}
+//                                               : [P < {4`x}]
+//                                               : [P - {x}] & [R + {x}]
+//                                               : [x=1] MassAction(k) ++ [x!=1] MassAction(2 * k)
+//                                               ;
+//                                         }
 //
-// Layout verified against Snoopy's export and import code (sp_core/export/SP_ExportANDL.cpp and the
-// dssd ANDL grammar). CANDL (the coloured variant) follows the same code but is UNVERIFIED against a
-// real file: colour sets, variables and coloured markings are written as Snoopy's CANDL exporter does
-// to the best of our reading.
+// The conditions of a transition are its read arcs [P >= n], inhibitor arcs [P < n], equal arcs
+// [P = n] and modifier arcs [P]. Its updates are its ordinary arcs [P - n] and [P + n], and [P = n],
+// which empties the place first and then puts n there (a reset arc, and an output arc if n is not 0).
 //
-// Functions, observers and modifier arcs: Snoopy's net builder (sp_core/tools/SP_SimpleNetBuilder.cpp)
-// passes user functions (name, parameter text, body), observers (place/transition, name, body) and
-// modifier arcs (a MODIFIER_T condition) to the dssd ANDL writer, whose text syntax we could not see.
-// UNVERIFIED: we write
+// Verified against Snoopy's source (export/SP_ExportColPN2ANDL.cpp, sp_core/tools/
+// SP_SimpleNetBuilder.cpp, import/SP_ImportANDL.cpp, import/SP_ImportCANDL.cpp) and published files
+// (Connolly, Gilbert and Heiner, "From Epidemic to Pandemic Modelling"; the SPC Builder manual).
+// UNVERIFIED: the sections functions: and observers: of uncoloured nets, which are written as
 //
-//   functions:
-//     hill(S,K,n) = S^n / (K^n + S^n);
-//   observers:
-//     place:
-//       total = A + B;
-//     transition:
-//       flow = r1 + r2;
+//   functions:                            observers:
+//     hill(S,K,n) = S^n / (K^n + S^n);      place:
+//                                             total = A + B;
 //
-// and CANDL colour functions as "double f(int x,int y) { body };" in the colorfunctions: section
-// (Snoopy's coloured nets keep typed colour functions; our functions are untyped, so parameter types
-// are those of a variable of the same name, else int). Modifier arcs and fixed places are left out
-// (they do not change the behaviour of a stochastic net; fixed places only matter to simulators).
+// and that a comment (//) may stand before the type of the net, where Snoopy writes none.
 
 import {
   Arc,
+  ArcKind,
   ColourSetDecl,
-  ConstantDecl,
-  FunctionDecl,
-  ObserverDecl,
   Expr,
   Net,
   NetClass,
   Place,
   Transition,
   TransitionKind,
+  Value,
   defaultTransitionKind,
   emptyNet,
   isColoured,
+  isContinuousPlace,
   parse,
   timeBase,
 } from "@pns/core";
+import { ColourReader, ColourWriter, typedParams } from "./colour-files";
+import { checkDeclarations } from "./native";
+import { withoutTime } from "./plain-net";
+import { baseSet, colourScope, colourText, functionSignature, productParts, withDots } from "./snoopy-colours";
+import { RateInput, fromSnoopyRate, rateInputs } from "./snoopy-rates";
 import {
+  PLAIN,
+  ArcEntry,
   ExportError,
   Names,
+  Warn,
   arcsOf,
   assignNames,
-  functionSignature,
+  capacitiesOf,
+  capacityBounds,
+  firingOf,
   gridPosition,
+  numberEvaluator,
   parseExpr,
   printExpr,
   requireClass,
+  scheduleParts,
+  scheduleText,
   splitParams,
+  splitTop,
   weightOf,
+  withModifierArcs,
 } from "./text-common";
-import { checkDeclarations } from "./native";
 
-const ANDL_CLASSES: NetClass[] = ["pt", "xpt", "timed", "music", "stochastic", "continuous", "hybrid"];
-const CANDL_CLASSES: NetClass[] = ["coloured", "colouredStochastic", "colouredContinuous", "colouredHybrid"];
+const SECTIONS = ["constants", "parameters", "places", "transitions", "observers", "functions", "colorsets", "variables", "colorfunctions"];
+const KINDS: TransitionKind[] = ["stochastic", "immediate", "deterministic", "scheduled", "continuous"];
 
-function exprStyle(names: Names) {
-  return {
-    and: "&",
-    or: "|",
-    not: "!",
-    eq: "=",
-    ne: "<>",
-    id: (n: string) => names.byName.get(n) ?? n,
-  };
-}
+/** Words with a meaning of their own, which a node or a constant cannot have for a name. */
+const KEYWORDS: ReadonlySet<string> = new Set([
+  ...SECTIONS, ...KINDS, "valuesets", "discrete", "timed", "place", "transition", "fix", "rev", "all", "auto", "dot",
+  "int", "double", "bool", "string", "enum", "true", "false", "elemOf", "numOf", "PROD",
+  "MassAction", "BioMassAction", "LevelInterpretation", "BioLevelInterpretation", "BinomialCoefficient", "MichaelisMenten",
+  "LigandBindingPotential", "ImmediateFiring", "TimedFiring", "FixedTimedFiring_Single", "FixedTimedFiring_Periodic",
+  "abs", "acos", "asin", "atan", "ceil", "cos", "exp", "floor", "log", "log10", "max", "min", "pow", "sin", "sqr", "sqrt", "tan",
+  "and", "or", "not", "eq", "neq", "lt", "leq", "gt", "geq",
+]);
 
-function rewrite(src: string, names: Names, what: string, bound?: string[]): string {
-  const style = exprStyle(names);
-  if (bound?.length) {
-    const id = style.id;
-    style.id = (n: string) => (bound.includes(n) ? n : id(n));
-  }
-  return printExpr(parseExpr(src, what), style);
-}
-
-function writeFunctions(lines: string[], net: Net, names: Names) {
-  const fns = net.declarations.functions ?? [];
-  if (!fns.length) return;
-  lines.push("functions:");
-  for (const f of fns) lines.push(`  ${f.name}(${f.params.join(",")}) = ${rewrite(f.body, names, `The body of function "${f.name}"`, f.params)};`);
-}
-
-function writeObservers(lines: string[], net: Net, names: Names) {
-  const obs = net.declarations.observers ?? [];
-  if (!obs.length) return;
-  lines.push("observers:");
-  for (const kind of ["place", "transition"] as const) {
-    const list = obs.filter((o) => o.kind === kind);
-    if (!list.length) continue;
-    lines.push(`  ${kind}:`);
-    for (const o of list) lines.push(`    ${o.name} = ${rewrite(o.expression, names, `The observer "${o.name}"`)};`);
-  }
-}
-
-function andlType(net: Net): string {
-  const extended = net.arcs.some((a) => a.kind !== "normal");
-  switch (net.netClass) {
-    case "pt":
-    case "xpt":
-      return extended || net.netClass === "xpt" ? "xpn" : "pn";
-    case "timed":
-    case "music":
-      return "xpn";
-    case "stochastic":
-      return net.transitions.some((t) => t.kind && t.kind !== "stochastic") ? "gspn" : extended ? "xspn" : "spn";
-    case "continuous":
-      return "cpn";
-    case "hybrid":
-      return "hpn";
-    case "coloured":
-      return extended ? "colxpn" : "colpn";
-    case "colouredStochastic":
-      return "colspn";
-    case "colouredContinuous":
-      return "colcpn";
-    case "colouredHybrid":
-      return "colhpn";
-    default:
-      throw new ExportError(`No ANDL type for ${net.netClass}.`);
-  }
-}
-
-function writeConstants(lines: string[], net: Net, names: Names) {
-  const consts = net.declarations.constants;
-  lines.push("constants:");
-  const groups = new Map<string, ConstantDecl[]>();
-  for (const c of consts) {
-    const g = c.group?.trim() || "all";
-    groups.set(g, [...(groups.get(g) ?? []), c]);
-  }
-  for (const [g, cs] of groups) {
-    lines.push(`  ${g}:`);
-    for (const c of cs) {
-      const v = c.value.trim();
-      const type = constantType(net, v);
-      lines.push(`    ${type} ${names.constant.get(c.name)} = ${rewrite(v || "0", names, `The value of constant "${c.name}"`)};`);
-    }
-  }
-}
-
-/** int, double, bool, or (coloured nets) the enumeration a constant belongs to. */
-function constantType(net: Net, v: string): string {
-  if (/^[+-]?\d+$/.test(v)) return "int";
-  if (/^(true|false)$/.test(v)) return "bool";
-  const en = net.declarations.colourSets.find((c) => c.type === "enum" && c.values?.includes(v));
-  if (en) return en.name;
-  if (/(<|>|=|\b(and|or|not)\b|&|\||!)/.test(v)) return "bool";
-  return "double";
-}
-
-function kindOf(net: Net, t: Transition): TransitionKind | undefined {
-  return t.kind ?? defaultTransitionKind(net.netClass);
-}
-
-const KIND_ORDER: (TransitionKind | "plain")[] = ["plain", "stochastic", "immediate", "deterministic", "scheduled", "continuous"];
-
-function defaultRate(kind: TransitionKind | "plain"): string {
-  switch (kind) {
-    case "immediate":
-    case "deterministic":
-      return "1";
-    case "scheduled":
-      return "_SimStart, 1, _SimEnd";
-    case "plain":
-      return "";
-    default:
-      return "MassAction(1)";
-  }
-}
-
-function writeTransitions(
-  lines: string[],
-  net: Net,
-  names: Names,
-  conditionsAndUpdates: (t: Transition) => { conditions: string[]; updates: string[] },
-) {
-  lines.push("transitions:");
-  const base = timeBase(net.netClass);
-  const byKind = new Map<string, Transition[]>();
-  for (const t of names.transitions) {
-    const k = base ? kindOf(net, t) ?? "stochastic" : "plain";
-    if (base === "continuous" && k !== "continuous")
-      throw new ExportError(`ANDL continuous nets only have continuous transitions; "${t.name}" is ${k}.`);
-    byKind.set(k, [...(byKind.get(k) ?? []), t]);
-  }
-  for (const k of KIND_ORDER) {
-    const ts = byKind.get(k);
-    if (!ts) continue;
-    const indent = k === "plain" ? "  " : "    ";
-    if (k !== "plain") lines.push(`  ${k}:`);
-    for (const t of ts) {
-      const { conditions, updates } = conditionsAndUpdates(t);
-      lines.push(`${indent}${names.transition.get(t.id)}`);
-      lines.push(`${indent}  : ${conditions.join(" & ")}`);
-      lines.push(`${indent}  : ${updates.join(" & ")}`);
-      if (k !== "plain") {
-        const rate = t.rate?.trim() || defaultRate(k);
-        const printed = k === "scheduled" ? rate.split(",").map((x) => rewrite(x.trim(), names, `The schedule of "${t.name}"`)).join(", ") : rewrite(rate, names, `The rate of "${t.name}"`);
-        lines.push(`${indent}  : ${printed}`);
-      }
-      lines.push(`${indent}  ;`);
-    }
-  }
-}
-
-function placeConditionsAndUpdates(net: Net, names: Names, weight: (a: Arc, what: string) => string) {
-  const arcs = arcsOf(net, names);
-  return (t: Transition) => {
-    const { pre, post } = arcs.get(t.id)!;
-    const conditions: string[] = [];
-    const updates: string[] = [];
-    for (const { place, arc } of pre) {
-      const w = () => weight(arc, `The weight of the arc ${place} -> ${names.transition.get(t.id)}`);
-      switch (arc.kind) {
-        case "normal":
-          updates.push(`[${place} - ${w()}]`);
-          break;
-        case "read":
-          conditions.push(`[${place} >= ${w()}]`);
-          break;
-        case "inhibitor":
-          conditions.push(`[${place} < ${w()}]`);
-          break;
-        case "equal":
-          conditions.push(`[${place} = ${w()}]`);
-          break;
-        case "reset":
-          updates.push(`[${place} = 0]`);
-          break;
-      }
-    }
-    for (const { place, arc } of post) updates.push(`[${place} + ${weight(arc, `The weight of the arc ${names.transition.get(t.id)} -> ${place}`)}]`);
-    return { conditions, updates };
-  };
-}
-
-/** Exports a P/T, extended, timed or music (as untimed extended nets), stochastic, continuous or hybrid net as ANDL. */
-export function exportAndl(net: Net): string {
-  requireClass(net, "ANDL", ANDL_CLASSES);
-  const names = assignNames(net);
-  const lines: string[] = [...droppedNotes(net), `${andlType(net)} [${sanitizeNetName(net.name)}]`, "{"];
-  writeConstants(lines, net, names);
-  writeFunctions(lines, net, names);
-  lines.push("places:");
-  const base = timeBase(net.netClass);
-  const placeLine = (p: Place, indent: string) => {
-    const m = p.marking.trim() === "" ? "0" : rewrite(p.marking, names, `The marking of "${p.name}"`);
-    return `${indent}${names.place.get(p.id)} = ${m};`;
-  };
-  if (base === "hybrid" || base === "continuous") {
-    const discrete = names.places.filter((p) => base === "hybrid" && !p.continuous);
-    const continuous = names.places.filter((p) => base === "continuous" || p.continuous);
-    if (discrete.length) {
-      lines.push("  discrete:");
-      for (const p of discrete) lines.push(placeLine(p, "    "));
-    }
-    if (continuous.length) {
-      lines.push("  continuous:");
-      for (const p of continuous) lines.push(placeLine(p, "    "));
-    }
-  } else for (const p of names.places) lines.push(placeLine(p, "  "));
-  writeTransitions(lines, net, names, placeConditionsAndUpdates(net, names, (a, what) => rewrite(weightOf(a), names, what)));
-  writeObservers(lines, net, names);
-  lines.push("}");
-  return lines.join("\n") + "\n";
-}
+// ---------------------------------------------------------------------------------------------
+// Export
 
 /**
- * Timed and music nets have no ANDL type; their untimed structure is written as an extended net (xpn)
- * after a comment saying what was left out. UNVERIFIED: that Snoopy's dssd ANDL reader accepts "//"
- * comments before the net type (Charlie and Marcie do; our importer strips them).
+ * A P/T, extended, stochastic, continuous or hybrid net as ANDL. Timed and music nets are written as
+ * the extended nets they are without time and sounds. `warn` is told what ANDL cannot hold.
  */
-function droppedNotes(net: Net): string[] {
-  if (net.netClass === "timed") {
-    const n = net.transitions.filter((t) => t.interval).length;
-    return [`// Timed net exported as an extended Petri net: ${n ? `the firing intervals of ${n} transition${n === 1 ? "" : "s"} were dropped` : "it has no firing intervals"}.`];
-  }
-  if (net.netClass === "music") {
-    const n = net.transitions.filter((t) => t.sound).length;
-    return [`// Music net exported as an extended Petri net: ${n ? `the sounds of ${n} transition${n === 1 ? "" : "s"} were dropped` : "it has no sounds"}.`];
-  }
-  return [];
+export function exportAndl(net: Net, warn: Warn = () => {}): string {
+  requireClass(net, "ANDL");
+  return new AndlWriter(net, "ANDL", warn).write();
 }
 
-function sanitizeNetName(name: string): string {
-  return name.replace(/[\]\n\r]/g, " ").trim();
+/** A coloured net as CANDL. `warn` is told what CANDL cannot hold. */
+export function exportCandl(net: Net, warn: Warn = () => {}): string {
+  requireClass(net, "CANDL");
+  return new AndlWriter(net, "CANDL", warn).write();
 }
 
-/** Exports a coloured net as CANDL. UNVERIFIED against real Snoopy CANDL files (see the header comment). */
-export function exportCandl(net: Net): string {
-  requireClass(net, "CANDL", CANDL_CLASSES);
-  const names = assignNames(net);
-  const d = net.declarations;
-  const lines: string[] = [`${andlType(net)} [${sanitizeNetName(net.name)}]`, "{"];
-  writeConstants(lines, net, names);
-  lines.push("colorsets:");
-  for (const c of d.colourSets) {
+class AndlWriter {
+  private readonly net: Net;
+  private readonly coloured: boolean;
+  private readonly base: ReturnType<typeof timeBase>;
+  private readonly names: Names;
+  private readonly colours: ColourWriter;
+  private readonly arcs: Map<string, { pre: ArcEntry[]; post: ArcEntry[] }>;
+  private readonly inputs: Map<string, RateInput[]>;
+  private readonly capacities: Map<string, number>;
+  /** A place for each exported name. */
+  private readonly placeNamed: Map<string, Place>;
+  /** The net has more than ordinary arcs. */
+  private extended = false;
+  private readonly told = new Set<string>();
+
+  constructor(
+    net: Net,
+    private readonly format: string,
+    private readonly tell: Warn,
+  ) {
+    this.net = withModifierArcs(net);
+    this.coloured = isColoured(net.netClass);
+    this.base = timeBase(net.netClass);
+    this.names = assignNames(this.net, undefined, KEYWORDS);
+    this.colours = new ColourWriter(this.net, this.coloured, (w) => this.warn(w), {
+      constant: (n) => this.names.constant.get(n) ?? n,
+      any: (n) => this.names.byName.get(n) ?? n,
+    });
+    this.arcs = arcsOf(this.net, this.names, { modifiers: true });
+    this.inputs = rateInputs(this.net);
+    this.capacities = capacitiesOf(this.net, this.names);
+    this.placeNamed = new Map(this.names.places.map((p) => [this.names.place.get(p.id)!, p]));
+  }
+
+  private warn(message: string) {
+    if (this.told.has(message)) return;
+    this.told.add(message);
+    this.tell(message);
+  }
+
+  write(): string {
+    // The transitions tell whether the net is an extended one, and the colour sets may need variables of their own.
+    const transitions = this.transitions();
+    const colours = this.coloured ? this.colourSections() : this.functions();
+    const name = this.net.name.trim().replace(/[^\w-]+/g, "_") || "net";
+    return [
+      ...this.droppedNotes(),
+      `${this.type()} [${name}]`,
+      "{",
+      ...this.constants(),
+      ...colours,
+      "places:",
+      ...this.places(),
+      "transitions:",
+      ...transitions,
+      ...this.observers(),
+      "}",
+      "",
+    ].join("\n");
+  }
+
+  private type(): string {
+    const kinds = new Set(this.names.transitions.map((t) => firingOf(this.net, t).kind));
+    let type: string;
+    if (this.base === "stochastic") type = kinds.has("deterministic") || kinds.has("scheduled") ? "xspn" : kinds.has("immediate") ? "gspn" : "spn";
+    else if (this.base) type = this.base === "continuous" ? "cpn" : "hpn";
+    else type = ["pt", "coloured"].includes(this.net.netClass) && !this.extended ? "pn" : "xpn";
+    return this.coloured ? `col${type}` : type;
+  }
+
+  /** What timed and music nets lose, as comments: neither has a type of its own. */
+  private droppedNotes(): string[] {
+    const { netClass, transitions } = this.net;
+    if (netClass === "timed" || netClass === "music") withoutTime(this.net, this.format, (w) => this.warn(w));
+    const count = (n: number, one: string, none: string) => (n ? `the ${one} of ${n} transition${n === 1 ? "" : "s"} were dropped` : `it has no ${none}`);
+    if (netClass === "timed") return [`// Timed net exported as an extended Petri net: ${count(transitions.filter((t) => t.interval).length, "firing intervals", "firing intervals")}.`];
+    if (netClass === "music") return [`// Music net exported as an extended Petri net: ${count(transitions.filter((t) => t.sound).length, "sounds", "sounds")}.`];
+    return [];
+  }
+
+  /** A number, a rate or the body of a function; `own` names its parameters. */
+  private expression(src: string, what: string, own?: ReadonlySet<string>): string {
+    parseExpr(src, what);
+    return this.colours.value(src, what, { own });
+  }
+
+  /** An expression over colours. */
+  private colour(src: string, own: string | undefined, what: string, scope = this.colours.scope): string {
+    parseExpr(src, what);
+    return candlText(this.colours.colours(src, own, what, scope));
+  }
+
+  private constants(): string[] {
+    const groups = new Map<string, string[]>();
+    for (const c of this.net.declarations.constants) {
+      if (this.colours.constants.has(c.name)) continue; // Written as its value wherever it is used.
+      const { type, value } = this.colours.constant(c);
+      const what = `The value of constant "${c.name}"`;
+      const group = (c.group?.trim() || "all").replace(/\W+/g, "_");
+      const name = KEYWORDS.has(group) && group !== "all" ? `${group}_` : group;
+      // Numbers may have an exponent here, unlike in rates.
+      const text = /^[\d.eE+-]+$/.test(value) ? value : this.expression(/^T[FZ]N$/.test(type) ? c.value : value || "0", what);
+      if (!groups.has(name)) groups.set(name, []);
+      groups.get(name)!.push(`    ${type === "int" ? type : "double"} ${this.names.constant.get(c.name)} = ${text};`);
+    }
+    return ["constants:", ...[...groups].flatMap(([name, lines]) => [`  ${name}:`, ...lines])];
+  }
+
+  private functions(): string[] {
+    const fns = this.net.declarations.functions ?? [];
+    return fns.length ? ["functions:", ...fns.map((f) => `  ${f.name}(${f.params.join(",")}) = ${this.expression(f.body, `The body of function "${f.name}"`, new Set(f.params))};`)] : [];
+  }
+
+  private observers(): string[] {
+    const out: string[] = [];
+    for (const kind of ["place", "transition"] as const) {
+      const list = (this.net.declarations.observers ?? []).filter((o) => o.kind === kind);
+      if (list.length) out.push(`  ${kind}:`, ...list.map((o) => `    ${o.name} = ${this.expression(o.expression, `The observer "${o.name}"`)};`));
+    }
+    return out.length ? ["observers:", ...out] : [];
+  }
+
+  // -------------------------------------------------------------------------------------------
+  // Colours
+
+  private colourSections(): string[] {
+    const { colourSets, functions = [] } = this.net.declarations;
+    const sets = colourSets.map((c) => {
+      // Aliases do not exist in CANDL. The comment lets the import here restore them.
+      const note = c.type === "alias" ? ` // alias of ${this.colours.original(c.name)}` : "";
+      return `  ${c.type === "enum" ? "enum " : ""}${c.name} = ${this.colourSet(c)};${note}`;
+    });
+    if (this.names.places.some((p) => !p.colourSet) && !colourSets.some((c) => c.name === "Dot")) sets.unshift("  Dot = {dot};");
+    const fns = functions.map((f) => {
+      const { returnType, params } = functionSignature(this.net, f);
+      const body = this.colour(f.body, undefined, `The body of function "${f.name}"`, colourScope(this.net.declarations, params));
+      return `  ${returnType} ${f.name}(${params.map((p) => `${p.type} ${p.name}`).join(", ")}) { ${body} };`;
+    });
+    return ["colorsets:", ...sets, "variables:", ...this.colours.variables.map((v) => `  ${v.colourSet} : ${v.name};`), "colorfunctions:", ...fns];
+  }
+
+  private colourSet(c: ColourSetDecl): string {
+    const parts = (c.components ?? []).map((name) => this.colours.original(name));
     switch (c.type) {
       case "dot":
-        lines.push(`  Dot ${c.name} = {dot};`);
-        break;
+        return "{dot}";
       case "enum":
-        lines.push(`  Enum ${c.name} = {${(c.values ?? []).join(",")}};`);
-        break;
-      case "int":
-        lines.push(`  Int ${c.name} = {${c.min ?? 0}..${c.max ?? 0}};`);
-        break;
-      case "product":
-        lines.push(`  Prod ${c.name} = PROD(${(c.components ?? []).join(",")});`);
-        break;
-      case "bool":
-        // UNVERIFIED: dssd has no bool colour set type; Snoopy writes the colours as given.
-        lines.push(`  Bool ${c.name} = {false,true};`);
-        break;
+        return `{${(c.values ?? []).join(",")}}`;
       case "string":
-        // Snoopy's builder quotes string colours (SP_SimpleNetBuilder.cpp).
-        lines.push(`  String ${c.name} = {${(c.values ?? []).map((v) => `"${v}"`).join(",")}};`);
-        break;
-      case "alias": {
-        // Snoopy's CANDL export ignores alias sets; we repeat the base set's definition, with a comment
-        // that lets our import restore the alias (other readers ignore it).
-        const base = d.colourSets.find((x) => x.name === c.components?.[0]);
-        if (!base) throw new ExportError(`The alias colour set "${c.name}" refers to an unknown colour set.`);
-        const def =
-          base.type === "subset"
-            ? `  ${CANDL_KEYWORD[d.colourSets.find((x) => x.name === base.components?.[0])?.type ?? ""] ?? "Enum"} ${c.name} = ${base.components?.[0]}[${base.predicate?.trim() || "true"}];`
-            : candlColourSet({ ...base, name: c.name }, d.colourSets);
-        lines.push(`${def} // alias of ${base.name}`);
-        break;
-      }
-      case "subset": {
-        // UNVERIFIED: Snoopy writes subsets as "Parent[predicate]" (SP_SimpleNetBuilder.cpp).
-        const base = d.colourSets.find((x) => x.name === c.components?.[0]);
-        if (!base) throw new ExportError(`The subset colour set "${c.name}" refers to an unknown colour set.`);
-        lines.push(`  ${CANDL_KEYWORD[base.type] ?? "Enum"} ${c.name} = ${base.name}[${c.predicate?.trim() || "true"}];`);
-        break;
-      }
+        return `{${(c.values ?? []).map((v) => `"${v}"`).join(",")}}`;
+      case "bool":
+        return "{false,true}";
+      case "int":
+        if ((c.min ?? 0) < 0) this.warn(`Colours are never negative in CANDL: other tools may not read the colour set "${c.name}", which starts at ${c.min}.`);
+        return `{${c.min ?? 0}..${c.max ?? c.min ?? 0}}`;
+      case "product":
+        return `PROD(${parts.join(",")})`;
       case "union":
         throw new ExportError(`CANDL has no union colour sets ("${c.name}"); Snoopy cannot export them either.`);
+      case "alias":
+        if (!this.net.declarations.colourSets.some((x) => x.name === parts[0])) throw new ExportError(`The alias colour set "${c.name}" refers to an unknown colour set.`);
+        return `${this.colours.original(c.name)}[true]`;
+      case "subset":
+        if (!this.net.declarations.colourSets.some((x) => x.name === parts[0])) throw new ExportError(`The subset colour set "${c.name}" refers to an unknown colour set.`);
+        return `${parts[0]}[${candlText(this.colours.condition(c) ?? this.listed(c, parts[0]))}]`;
     }
   }
-  lines.push("variables:");
-  for (const v of d.variables) lines.push(`  ${v.colourSet} : ${v.name};`);
-  lines.push("colorfunctions:");
-  for (const f of d.functions ?? []) {
-    const sig = functionSignature(net, f);
-    lines.push(
-      `  ${sig.returnType} ${f.name}(${sig.params.map((p) => `${p.type} ${p.name}`).join(",")}) { ${rewrite(f.body, names, `The body of function "${f.name}"`, f.params)} };`,
+
+  /** The condition that names the colours of a subset one by one, for one that variables cannot say otherwise. */
+  private listed(c: ColourSetDecl, parent: string): string {
+    const parts = productParts(parent, this.colours.scope);
+    const count = new Map<string, number>();
+    const variables = parts?.map((set) => {
+      const n = (count.get(set) ?? 0) + 1;
+      count.set(set, n);
+      return this.colours.variablesOf(set, n)[n - 1];
+    });
+    const colour = (v: Value) => {
+      const t = colourText(v);
+      return this.colours.colours(t, undefined, `The colour set "${c.name}"`);
+    };
+    const terms = this.colours.coloursOf(c.name).map((v) =>
+      variables && Array.isArray(v) ? v.map((x, i) => `${variables[i]} = ${colour(x)}`).join(" & ") : `${this.colours.variablesOf(parent, 1)[0]} = ${colour(v)}`,
     );
+    return terms.join(" | ") || "false";
   }
-  lines.push("places:");
-  const base = timeBase(net.netClass);
-  const placeLine = (p: Place, indent: string) => {
-    const cs = p.colourSet ?? "Dot";
-    const m = p.marking.trim();
-    const marking = m === "" ? "" : ` = ${candlMultiset(m, cs, names)}`;
-    return `${indent}${cs} ${names.place.get(p.id)}${marking};`;
-  };
-  if (base === "hybrid" || base === "continuous") {
-    const discrete = names.places.filter((p) => base === "hybrid" && !p.continuous);
-    const continuous = names.places.filter((p) => base === "continuous" || p.continuous);
-    if (discrete.length) lines.push("  discrete:", ...discrete.map((p) => placeLine(p, "    ")));
-    if (continuous.length) lines.push("  continuous:", ...continuous.map((p) => placeLine(p, "    ")));
-  } else for (const p of names.places) lines.push(placeLine(p, "  "));
-  const arcs = arcsOf(net, names);
-  writeTransitions(lines, net, names, (t) => {
-    const { pre, post } = arcs.get(t.id)!;
+
+  // -------------------------------------------------------------------------------------------
+  // Places
+
+  private places(): string[] {
+    const discrete: string[] = [];
+    const continuous: string[] = [];
+    // Only these nets sort their places.
+    const sorted = this.coloured || this.base === "hybrid" || this.base === "continuous";
+    for (const p of this.names.places) {
+      const name = `${this.names.place.get(p.id)}${p.fixed && this.base ? "{fix}" : ""}`;
+      const line = this.coloured
+        ? `${p.colourSet ?? "Dot"} ${name} = ${this.marking(p)};`
+        : `${name} = ${this.expression(p.marking.trim() || "0", `The marking of "${p.name}"`)};`;
+      (isContinuousPlace(this.net, p) ? continuous : discrete).push(sorted ? `    ${line}` : `  ${line}`);
+    }
+    if (!sorted) return discrete;
+    return [...(discrete.length ? ["  discrete:", ...discrete] : []), ...(continuous.length ? ["  continuous:", ...continuous] : [])];
+  }
+
+  private marking(p: Place): string {
+    if (p.marking.trim()) parseExpr(p.marking, `The marking of "${p.name}"`);
+    const terms = this.colours.marking(p).map(({ colours, count }) => `${/^[\w.]+$/.test(count) ? count : `(${count})`}\`${colours}`);
+    return candlText(terms.join("++")) || "0`all";
+  }
+
+  // -------------------------------------------------------------------------------------------
+  // Transitions
+
+  private transitions(): string[] {
+    const byKind = new Map<TransitionKind | "plain", string[]>();
+    if (this.capacities.size && this.coloured) this.warn("CANDL has no place capacities; they were dropped.");
+    for (const t of this.names.transitions) {
+      const { kind, rate } = firingOf(this.net, t);
+      const group = this.base ? (kind ?? "stochastic") : "plain";
+      if (this.base === "continuous" && group !== "continuous") throw new ExportError(`${this.format} continuous nets only have continuous transitions; "${t.name}" is ${group}.`);
+      const indent = this.base ? "    " : "  ";
+      const { conditions, updates } = this.conditionsAndUpdates(t, group === "continuous");
+      const guard = this.coloured && t.guard?.trim() ? this.colour(t.guard, undefined, `The guard of "${t.name}"`) : "true";
+      const lines = [`${this.names.transition.get(t.id)}${guard === "true" ? "" : ` {[${guard}]}`}`, `  : ${conditions.join(" & ")}`, `  : ${updates.join(" & ")}`];
+      if (group !== "plain") lines.push(`  : ${this.rate(t, group, rate)}`);
+      lines.push("  ;");
+      if (!byKind.has(group)) byKind.set(group, []);
+      byKind.get(group)!.push(...lines.map((l) => indent + l));
+    }
+    return byKind.get("plain") ?? KINDS.flatMap((k) => (byKind.has(k) ? [`  ${k}:`, ...byKind.get(k)!] : []));
+  }
+
+  private rate(t: Transition, kind: TransitionKind, rate: string): string {
+    if (kind === "scheduled") return scheduleParts(rate).map((x) => this.expression(x, `The schedule of "${t.name}"`)).join(", ");
+    const what = `The rate of "${t.name}"`;
+    const src = rate || (kind === "immediate" || kind === "deterministic" ? "1" : "MassAction(1)");
+    parseExpr(src, what);
+    return this.colours
+      .rate(src, what, this.inputs.get(t.id))
+      .map((r) => `${r.condition === undefined ? "" : `[${candlText(r.condition)}] `}${r.value}`)
+      .join(" ++ ");
+  }
+
+  private conditionsAndUpdates(t: Transition, flows: boolean): { conditions: string[]; updates: string[] } {
+    const arcs = this.arcs.get(t.id)!;
     const conditions: string[] = [];
-    if (t.guard?.trim()) conditions.push(`[${rewrite(t.guard, names, `The guard of "${t.name}"`)}]`);
     const updates: string[] = [];
-    const csOf = (a: Arc) => net.places.find((p) => p.id === a.source || p.id === a.target)?.colourSet ?? "Dot";
-    const ms = (a: Arc) => `{${candlMultiset(weightOf(a), csOf(a), names)}}`;
-    for (const { place, arc } of pre) {
-      switch (arc.kind) {
-        case "normal":
-          updates.push(`[${place} - ${ms(arc)}]`);
-          break;
-        case "read":
-          conditions.push(`[${place} >= ${ms(arc)}]`);
-          break;
-        case "inhibitor":
-          conditions.push(`[${place} < ${ms(arc)}]`);
-          break;
-        case "equal":
-          conditions.push(`[${place} = ${ms(arc)}]`);
-          break;
-        case "reset":
-          updates.push(`[${place} = 0]`);
-          break;
+    const bounds = this.coloured || flows ? new Map<string, string>() : capacityBounds(this.capacities, arcs, (src) => this.constant(src));
+    for (const place of new Set([...arcs.pre, ...arcs.post].map((e) => e.place))) {
+      const p = this.placeNamed.get(place)!;
+      const pre = (kind: ArcKind) => arcs.pre.filter((e) => e.place === place && e.arc.kind === kind).map((e) => e.arc);
+      const post = arcs.post.filter((e) => e.place === place).map((e) => e.arc);
+      let bound = bounds.get(place);
+      if (bound !== undefined && isContinuousPlace(this.net, p)) {
+        this.warn(`${this.format} has no place capacities; those of continuous places were dropped.`);
+        bound = undefined;
       }
+      const own = this.coloured ? this.colouredArcs(t, p, place, pre, post) : this.plainArcs(t, p, place, pre, post, bound, flows);
+      conditions.push(...own.conditions);
+      updates.push(...own.updates);
+      if (own.conditions.length || pre("reset").length) this.extended = true;
     }
-    for (const { place, arc } of post) updates.push(`[${place} + ${ms(arc)}]`);
     return { conditions, updates };
-  });
-  writeObservers(lines, net, names);
-  lines.push("}");
-  return lines.join("\n") + "\n";
-}
+  }
 
-const CANDL_KEYWORD: Partial<Record<string, string>> = { dot: "Dot", enum: "Enum", int: "Int", product: "Prod", bool: "Bool", string: "String" };
+  private constant = (() => {
+    let evaluate: ReturnType<typeof numberEvaluator> | undefined;
+    return (src: string): number | undefined => {
+      try {
+        return (evaluate ??= numberEvaluator(this.net))(src, "A weight");
+      } catch {
+        return undefined;
+      }
+    };
+  })();
 
-/** One colorsets: line for a dot, enum, int, product, bool or string set. */
-function candlColourSet(c: ColourSetDecl, all: ColourSetDecl[]): string {
-  switch (c.type) {
-    case "dot":
-      return `  Dot ${c.name} = {dot};`;
-    case "enum":
-      return `  Enum ${c.name} = {${(c.values ?? []).join(",")}};`;
-    case "int":
-      return `  Int ${c.name} = {${c.min ?? 0}..${c.max ?? 0}};`;
-    case "product":
-      return `  Prod ${c.name} = PROD(${(c.components ?? []).join(",")});`;
-    case "bool":
-      return `  Bool ${c.name} = {false,true};`;
-    case "string":
-      return `  String ${c.name} = {${(c.values ?? []).map((v) => `"${v}"`).join(",")}};`;
-    default: {
-      const base = all.find((x) => x.name === c.components?.[0]);
-      if (c.type === "alias" && base && base !== c) return candlColourSet({ ...base, name: c.name }, all);
-      throw new ExportError(`The colour set "${c.name}" cannot be repeated under another name in CANDL.`);
+  /** Several arcs of one kind between the same two nodes as one: other tools keep only one of them. */
+  private merged(weights: string[], how: "+" | "max" | "min", what: string): string | undefined {
+    if (weights.length < 2) return weights[0];
+    if (weights.every((w) => /^\d+(\.\d+)?$/.test(w))) {
+      const numbers = weights.map(Number);
+      return String(how === "+" ? numbers.reduce((a, b) => a + b) : Math[how](...numbers));
     }
+    const es = weights.map((w) => parseExpr(w, what));
+    return printExpr(es.reduce((l, r) => (how === "+" ? { k: "bin", op: "+", l, r } : { k: "call", name: how, args: [l, r] })), PLAIN);
+  }
+
+  /** The conditions and updates of a transition on one place; `bound` comes from the capacity of the place. */
+  private plainArcs(t: Transition, p: Place, place: string, pre: (kind: ArcKind) => Arc[], post: Arc[], bound: string | undefined, flows: boolean): { conditions: string[]; updates: string[] } {
+    const what = `The weight of an arc between "${p.name}" and "${t.name}"`;
+    const term = (sign: string, w: string) => `[${place} ${sign} ${this.expression(w, what)}]`;
+    const conditions: string[] = [];
+    const read = this.merged(pre("read").map(weightOf), "max", what);
+    // An inhibitor arc of weight 0 has no effect here, but would block the transition for ever there.
+    const inhibitors = pre("inhibitor").map(weightOf).filter((w) => this.constant(w) !== 0);
+    const least = this.merged(bound === undefined ? inhibitors : [...inhibitors, bound], "min", what);
+    if (read !== undefined) conditions.push(term(">=", read));
+    if (least !== undefined) conditions.push(term("<", least));
+    const equal = pre("equal").map(weightOf);
+    // Snoopy makes a read and an inhibitor arc of the same weight from [P = n], and the transition never fires.
+    if (equal.length === 1 && !conditions.length && !flows && !isContinuousPlace(this.net, p)) conditions.push(term(">=", equal[0]), term("<", printExpr(oneMore(parseExpr(equal[0], what)), PLAIN)));
+    else conditions.push(...equal.map((w) => term("=", w)));
+    const less = this.merged(pre("normal").map(weightOf), "+", what);
+    const more = this.merged(post.map(weightOf), "+", what);
+    const updates: string[] = [];
+    if (less !== undefined) updates.push(term("-", less));
+    if (pre("reset").length) updates.push(term("=", more ?? "0"));
+    else if (more !== undefined) updates.push(term("+", more));
+    if (!conditions.length && !updates.length && pre("modifier").length) conditions.push(`[${place}]`);
+    return { conditions, updates };
+  }
+
+  private colouredArcs(t: Transition, p: Place, place: string, pre: (kind: ArcKind) => Arc[], post: Arc[]): { conditions: string[]; updates: string[] } {
+    const set = p.colourSet ?? "Dot";
+    const { scope } = this.colours;
+    const what = `The inscription of an arc between "${p.name}" and "${t.name}"`;
+    // What a reset or modifier arc without an inscription stands for.
+    const every = (baseSet(set, scope)?.type ?? "dot") === "dot" ? "dot" : `all(${set})`;
+    const inscription = (a: Arc) => withDots(a.inscription.trim() || (a.kind === "reset" || a.kind === "modifier" ? every : "1"), set, scope);
+    const term = (sign: string, src: string) => `[${place} ${sign} {${this.colour(src, set, what)}}]`;
+    const conditions = pre("read").map((a) => term(">=", inscription(a)));
+    for (const a of pre("inhibitor")) {
+      const count = this.single(inscription(a), what)?.count;
+      if (!count || this.constant(printExpr(count, PLAIN)) !== 0) conditions.push(term("<", inscription(a)));
+    }
+    const equal = pre("equal").map(inscription);
+    const one = equal.length === 1 && !conditions.length && !isContinuousPlace(this.net, p) ? this.single(equal[0], what) : undefined;
+    if (one) conditions.push(term(">=", equal[0]), term("<", printExpr({ k: "bin", op: "`", l: oneMore(one.count), r: one.colour }, PLAIN)));
+    else conditions.push(...equal.map((src) => term("=", src)));
+    const updates: string[] = [];
+    if (pre("normal").length) updates.push(term("-", pre("normal").map(inscription).join(" ++ ")));
+    for (const a of pre("reset")) updates.push(term("=", inscription(a)));
+    if (post.length) updates.push(term("+", post.map(inscription).join(" ++ ")));
+    // Snoopy only keeps a modifier arc of a coloured net if it names colours. To ask for none of them does.
+    if (!conditions.length && !updates.length) for (const a of pre("modifier")) conditions.push(term(">=", noneOf(parseExpr(inscription(a), what))));
+    return { conditions, updates };
+  }
+
+  /** The count and the colour of an inscription that names only one colour, or all() of them. */
+  private single(src: string, what: string): { count: Expr; colour: Expr } | undefined {
+    const e = parseExpr(src, what);
+    const [count, colour]: [Expr, Expr] = e.k === "bin" && e.op === "`" ? [e.l, e.r] : [{ k: "num", v: 1 }, e];
+    const one = colour.k === "call" ? colour.name !== "when" && !this.colours.functions.has(colour.name) : colour.k !== "bin" && colour.k !== "un";
+    return one ? { count, colour } : undefined;
   }
 }
 
-/** Multiset in Snoopy notation: n`c ++ m`d; all(CS) becomes all(). A bare number on a Dot place is n`dot. */
-function candlMultiset(src: string, cs: string, names: Names): string {
-  const e = parseExpr(src, "A marking or inscription");
-  const term = (x: Expr): string => {
-    if (x.k === "bin" && x.op === "++") return `${term(x.l)}++${term(x.r)}`;
-    if (x.k === "num" && cs === "Dot") return `${x.v}\`dot`;
-    if (x.k === "call" && x.name === "all") return "all()";
-    if (x.k === "bin" && x.op === "`") return `${printExpr(x.l, exprStyle(names))}\`${printExpr(x.r, exprStyle(names))}`;
-    return printExpr(x, exprStyle(names));
+function oneMore(e: Expr): Expr {
+  return e.k === "num" ? { k: "num", v: e.v + 1 } : { k: "bin", op: "+", l: e, r: { k: "num", v: 1 } };
+}
+
+/** An inscription with the same colours but no tokens. */
+function noneOf(e: Expr): string {
+  const zero = (x: Expr): Expr => {
+    if (x.k === "bin" && x.op === "++") return { ...x, l: zero(x.l), r: zero(x.r) };
+    if (x.k === "call" && x.name === "when" && x.args.length === 2) return { ...x, args: [x.args[0], zero(x.args[1])] };
+    return { k: "bin", op: "`", l: { k: "num", v: 0 }, r: x.k === "bin" && x.op === "`" ? x.r : x };
   };
-  return term(e);
+  return printExpr(zero(e), PLAIN);
+}
+
+/** Text of a Snoopy file as CANDL has it: all for all(), != for <>. */
+function candlText(s: string): string {
+  return s.replace(/"[^"]*"|\ball\(\)|<>/g, (m) => (m === "all()" ? "all" : m === "<>" ? "!=" : m));
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -465,7 +498,16 @@ export interface AndlImportResult {
   warnings: string[];
 }
 
-const TYPE_TO_CLASS: Record<string, NetClass> = {
+const TYPES: Record<string, NetClass> = {
+  pn: "pt",
+  xpn: "xpt",
+  tpn: "timed",
+  spn: "stochastic",
+  xspn: "stochastic",
+  gspn: "stochastic",
+  xgspn: "stochastic",
+  cpn: "continuous",
+  hpn: "hybrid",
   colpn: "coloured",
   colxpn: "coloured",
   colspn: "colouredStochastic",
@@ -474,477 +516,458 @@ const TYPE_TO_CLASS: Record<string, NetClass> = {
   colxgspn: "colouredStochastic",
   colcpn: "colouredContinuous",
   colhpn: "colouredHybrid",
-  pn: "pt",
-  xpn: "xpt",
-  spn: "stochastic",
-  xspn: "stochastic",
-  gspn: "stochastic",
-  xgspn: "stochastic",
-  cpn: "continuous",
-  hpn: "hybrid",
 };
 
-/**
- * Reads ANDL of place/transition, extended, stochastic (including generalised), continuous and hybrid
- * nets: constants, places (discrete/continuous) and transitions with conditions, updates and functions.
- * Functions and observers sections are read (UNVERIFIED syntax, see the header).
- *
- * CANDL (colpn, colxpn, colspn, colgspn, colcpn, colhpn) is read as the inverse of exportCandl:
- * colorsets, variables, constants (also of enumeration type), colorfunctions, places "CS P = ms;",
- * transitions whose conditions hold the guard and the read/inhibitor/equal arcs ("[P >= {ms}]") and
- * whose updates hold the ordinary and reset arcs ("[P - {ms}]", "[P = 0]"), and observers. Multisets
- * go back to our notation: "all()" becomes all(CS) and "n`dot" on a black-token place becomes n.
- * UNVERIFIED against files written by Snoopy itself (see the header). Nodes are laid out on a grid.
- */
-export function importAndl(text: string): AndlImportResult {
-  return new AndlParser(text).run();
+/** The labels inside a section. In the sections of constants any word is one, the name of a group. */
+const LABELS: Record<string, string[]> = {
+  places: ["discrete", "continuous"],
+  transitions: [...KINDS, "timed"],
+  observers: ["place", "transition"],
+};
+
+/** What stands before a ";", with the label it stands under. */
+interface Statement {
+  text: string;
+  label?: string;
+  line: number;
 }
 
-class AndlParser {
+/**
+ * Reads ANDL and CANDL (see the head of this file). The nodes are laid out on a grid, as these files
+ * have no positions. Throws an error with the number of the line for text that is neither.
+ */
+export function importAndl(text: string): AndlImportResult {
+  return new AndlReader(text).read();
+}
+
+class AndlReader {
+  private readonly src: string;
+  private readonly warnings: string[] = [];
+  /** Aliases that exportCandl wrote as subsets, from its comments. */
+  private readonly aliases = new Map<string, string>();
   private pos = 0;
-  private warnings: string[] = [];
-  private src: string;
-  /** CANDL colour sets written by exportCandl as copies of another set ("// alias of Base"). */
-  private aliases = new Map<string, string>();
+  private net = emptyNet("pt");
+  private coloured = false;
+  private base: ReturnType<typeof timeBase> = null;
+  private reader!: ColourReader;
+  private readonly placeNamed = new Map<string, Place>();
+  private readonly variables = new Set<string>();
+  private arcCount = 0;
+
   constructor(text: string) {
-    for (const m of text.matchAll(/^[ \t]*[A-Za-z_]\w*[ \t]+([A-Za-z_]\w*)[ \t]*=[^\n]*;[ \t]*\/\/[ \t]*alias of[ \t]+([A-Za-z_]\w*)/gm))
-      this.aliases.set(m[1], m[2]);
-    // Strip comments: // line and /* block */.
-    this.src = text.replace(/\/\*[\s\S]*?\*\//g, " ").replace(/\/\/[^\n]*/g, "");
+    for (const m of text.matchAll(/^[ \t]*(?:\w+[ \t]+)?([A-Za-z_]\w*)[ \t]*=[^\n]*;[ \t]*\/\/[ \t]*alias of[ \t]+([A-Za-z_]\w*)/gm)) this.aliases.set(m[1], m[2]);
+    // Comments become blanks, so that the numbers of the lines stay right.
+    this.src = text.replace(/"[^"\n]*"|\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, (m) => (m[0] === '"' ? m : m.replace(/[^\n]/g, " ")));
   }
 
-  private fail(msg: string): never {
-    const line = this.src.slice(0, this.pos).split("\n").length;
-    throw new Error(`ANDL, line ${line}: ${msg}`);
+  private fail(message: string, line = this.line()): never {
+    throw new Error(`ANDL, line ${line}: ${message}`);
   }
-  private ws() {
-    while (this.pos < this.src.length && /\s/.test(this.src[this.pos])) this.pos++;
+
+  private line(pos = this.pos): number {
+    let n = 1;
+    for (let i = this.src.indexOf("\n"); i >= 0 && i < pos; i = this.src.indexOf("\n", i + 1)) n++;
+    return n;
   }
-  private peekWord(): string | undefined {
-    this.ws();
-    return /^[A-Za-z_][A-Za-z0-9_]*/.exec(this.src.slice(this.pos))?.[0];
+
+  private warn(message: string) {
+    if (!this.warnings.includes(message)) this.warnings.push(message);
   }
-  private word(what: string): string {
-    const w = this.peekWord();
-    if (!w) this.fail(`expected ${what}`);
-    this.pos += w.length;
-    return w;
+
+  /** The match of a sticky pattern at the current position. */
+  private peek(pattern: RegExp): RegExpExecArray | null {
+    pattern.lastIndex = this.pos;
+    return pattern.exec(this.src);
   }
-  private eat(s: string): boolean {
-    this.ws();
-    if (this.src.startsWith(s, this.pos)) {
-      this.pos += s.length;
-      return true;
-    }
-    return false;
+
+  private take(pattern: RegExp): RegExpExecArray | null {
+    const m = this.peek(pattern);
+    if (m) this.pos += m[0].length;
+    return m;
   }
-  private expect(s: string) {
-    if (!this.eat(s)) this.fail(`expected "${s}"`);
+
+  private expect(c: string) {
+    this.take(/\s+/y);
+    if (this.src[this.pos] !== c) this.fail(`expected "${c}"`);
+    this.pos++;
   }
-  /** Text up to (not including) one of the stop characters at bracket depth 0. */
-  private until(stops: string): string {
-    this.ws();
+
+  /** The text up to a character outside all brackets and quotes. */
+  private until(stop: string): string {
     const start = this.pos;
     let depth = 0;
-    while (this.pos < this.src.length) {
+    let quoted = false;
+    for (; this.pos < this.src.length; this.pos++) {
       const c = this.src[this.pos];
-      if (depth === 0 && stops.includes(c)) break;
+      if (c === '"') quoted = !quoted;
+      if (quoted) continue;
+      if (depth === 0 && (c === stop || c === "}")) break;
       if (c === "(" || c === "[" || c === "{") depth++;
       else if (c === ")" || c === "]" || c === "}") depth--;
-      this.pos++;
     }
     return this.src.slice(start, this.pos).trim();
   }
-  /** "section:" label (e.g. "places:") if one follows. */
-  private label(): string | undefined {
-    this.ws();
-    const m = /^([A-Za-z_][A-Za-z0-9_]*)\s*:(?!=)/.exec(this.src.slice(this.pos));
-    if (!m) return undefined;
-    return m[1];
-  }
-  private takeLabel() {
-    this.word("a section");
-    this.expect(":");
-  }
 
-  run(): AndlImportResult {
-    const type = this.word("the net type (pn, xpn, spn, gspn, cpn, hpn or a coloured colpn, colspn, colcpn, colhpn)");
-    const netClass = TYPE_TO_CLASS[type];
-    if (!netClass) this.fail(`unknown net type "${type}"; expected pn, xpn, spn, gspn, cpn, hpn, colpn, colxpn, colspn, colcpn or colhpn.`);
-    const coloured = isColoured(netClass);
-    let name = "Untitled";
-    if (this.eat("[")) {
-      name = this.until("]") || name;
-      this.expect("]");
-    }
+  read(): AndlImportResult {
+    this.take(/\s+/y);
+    const type = this.take(/[A-Za-z_]\w*/y)?.[0];
+    if (!type) this.fail("expected the type of the net, such as pn, xpn, spn, cpn, hpn or colspn");
+    const netClass = TYPES[type];
+    if (!netClass) this.fail(`unknown net type "${type}"; expected one of ${Object.keys(TYPES).join(", ")}`);
+    this.net = emptyNet(netClass);
+    this.coloured = isColoured(netClass);
+    this.base = timeBase(netClass);
+    const { declarations: d } = this.net;
+    d.colourSets.length = 0; // The file declares every colour set itself.
+    this.reader = new ColourReader(this.net, (w) => this.warn(w));
+    if (netClass === "timed") this.warn("ANDL has no firing intervals: every transition of the time net got the interval 0 to infinity.");
+    this.take(/\s+/y);
+    const name = this.take(/\[([^\]\n]*)\]/y)?.[1].trim();
+    if (name) this.net.name = name;
     this.expect("{");
-    const net = emptyNet(netClass);
-    net.name = name;
-    const placeIds = new Map<string, string>();
-    const transitionIds = new Map<string, string>();
-    const pendingArcs: { t: Transition; conditions: string; updates: string }[] = [];
-    const base = timeBase(netClass);
-    // The file declares every colour set itself (Dot is added back below when places need it).
-    const sets = net.declarations.colourSets;
-    sets.length = 0;
-    const placeSet = new Map<string, string>();
 
-    for (;;) {
-      if (this.eat("}")) break;
-      const section = this.label();
-      if (!section) this.fail("expected a section such as constants:, places: or transitions:");
-      this.takeLabel();
-      if (section === "constants" || section === "parameters") {
-        let group = "all";
-        for (;;) {
-          const l = this.label();
-          if (l && !SECTIONS.includes(l)) {
-            this.takeLabel();
-            group = l;
-            continue;
-          }
-          const w = this.peekWord();
-          if (!w || l) break;
-          // "type name = value;" where type is int, double, bool, a fuzzy type or (CANDL) an enumeration.
-          if (!/^[A-Za-z_]\w*\s+[A-Za-z_]\w*\s*=/.test(this.src.slice(this.pos))) break;
-          this.word("type");
-          const cname = this.word("a constant name");
-          this.expect("=");
-          const value = this.until(";");
-          this.expect(";");
-          const c: ConstantDecl = { name: cname, value };
-          if (group !== "all") c.group = group;
-          net.declarations.constants.push(c);
-        }
-      } else if (section === "colorsets") {
-        for (;;) {
-          if (this.label()) break;
-          const kw = this.peekWord();
-          if (!kw) break;
-          this.word("a colour set type");
-          const csName = this.word("a colour set name");
-          this.expect("=");
-          const def = this.until(";");
-          this.expect(";");
-          if (sets.some((c) => c.name === csName)) this.fail(`the colour set "${csName}" is declared twice.`);
-          sets.push(this.colourSet(kw, csName, def, net));
-        }
-      } else if (section === "variables") {
-        for (;;) {
-          this.ws();
-          const m = /^([A-Za-z_]\w*)\s*:\s*([A-Za-z_][\w\s,]*);/.exec(this.src.slice(this.pos));
-          if (!m) break;
-          this.pos += m[0].length;
-          for (const v of m[2].split(",").map((x) => x.trim()).filter(Boolean)) net.declarations.variables.push({ name: v, colourSet: m[1] });
-        }
-      } else if (section === "places") {
-        let continuous = base === "continuous";
-        for (;;) {
-          const l = this.label();
-          if (l === "discrete" || l === "continuous") {
-            this.takeLabel();
-            continuous = l === "continuous";
-            continue;
-          }
-          if (l) break;
-          const w = this.peekWord();
-          if (!w) break;
-          this.word("place");
-          let pname = w;
-          let cs: string | undefined;
-          if (coloured) {
-            cs = w;
-            pname = this.word("a place name");
-          } else if (this.peekWord() && !this.src.slice(this.pos).trimStart().startsWith("="))
-            this.fail(`"${w}" looks like a coloured place ("ColourSet name = marking;"), but the net type is not coloured.`);
-          let marking = coloured ? "" : "0";
-          if (this.eat("=")) marking = this.until(";");
-          this.expect(";");
-          const id = `p${net.places.length}`;
-          const g = gridPosition(net.places.length);
-          const p: Place = { id, name: pname, x: g.x, y: g.y, marking: marking === "0" && !coloured ? "" : marking };
-          if (cs) {
-            p.colourSet = cs;
-            p.marking = marking ? this.multiset(marking, cs, sets) : "";
-            placeSet.set(pname, cs);
-          }
-          if (continuous && base === "hybrid") p.continuous = true;
-          if (placeIds.has(pname)) this.fail(`the place "${pname}" is declared twice.`);
-          placeIds.set(pname, id);
-          net.places.push(p);
-        }
-      } else if (section === "transitions") {
-        let kind: TransitionKind | undefined = base === "continuous" ? "continuous" : base ? "stochastic" : undefined;
-        for (;;) {
-          const l = this.label();
-          if (l && ["stochastic", "immediate", "deterministic", "scheduled", "continuous", "timed"].includes(l)) {
-            this.takeLabel();
-            kind = l === "timed" ? "deterministic" : (l as TransitionKind);
-            continue;
-          }
-          if (l && (SECTIONS.includes(l) || l === "place" || l === "transition")) break;
-          const w = this.peekWord();
-          if (!w) break;
-          this.word("transition");
-          if (this.eat("{")) {
-            const attr = this.until("}");
-            this.expect("}");
-            if (attr.includes("rev")) this.warnOnce("Reversible transitions ({rev}) were imported in their forward direction only.");
-          }
-          this.expect(":");
-          const conditions = this.until(":;");
-          let updates = "";
-          let fn = "";
-          if (this.eat(":")) {
-            updates = this.until(":;");
-            if (this.eat(":")) fn = this.until(";");
-          }
-          this.expect(";");
-          const id = `t${net.transitions.length}`;
-          const g = gridPosition(net.transitions.length);
-          const t: Transition = { id, name: w, x: g.x + 60, y: g.y + 60 };
-          if (base && kind && kind !== defaultTransitionKind(netClass)) t.kind = kind;
-          if (fn) {
-            if (base) t.rate = fn;
-            else this.warnOnce("Functions on transitions of an untimed net were ignored.");
-          }
-          if (transitionIds.has(w)) this.fail(`the transition "${w}" is declared twice.`);
-          transitionIds.set(w, id);
-          net.transitions.push(t);
-          pendingArcs.push({ t, conditions, updates });
-        }
-      } else if (section === "functions" || section === "colorfunctions") {
-        // UNVERIFIED syntax (see the header): [type] name(params) = body;
-        for (;;) {
-          if (this.label()) break;
-          const w = this.peekWord();
-          if (!w) break;
-          let fname = this.word("a function name");
-          if (!this.src.slice(this.pos).trimStart().startsWith("(")) fname = this.word("a function name");
-          this.expect("(");
-          const params = splitParams(this.until(")"));
-          this.expect(")");
-          if (!this.eat("=")) this.expect("{");
-          const body = this.until(";}");
-          this.eat("}");
-          this.expect(";");
-          (net.declarations.functions ??= []).push({ name: fname, params, body } as FunctionDecl);
-        }
-      } else if (section === "observers") {
-        let kind: ObserverDecl["kind"] = "place";
-        for (;;) {
-          const l = this.label();
-          if (l === "place" || l === "transition") {
-            this.takeLabel();
-            kind = l;
-            continue;
-          }
-          if (l) break;
-          const w = this.peekWord();
-          if (!w) break;
-          this.word("an observer name");
-          this.expect("=");
-          const expression = this.until(";");
-          this.expect(";");
-          (net.declarations.observers ??= []).push({ name: w, kind, expression });
-        }
-      } else this.fail(`unknown section "${section}:"`);
+    const sections = this.sections();
+    const statements = (...names: string[]) => names.flatMap((n) => sections.get(n) ?? []);
+    for (const s of statements("constants", "parameters")) this.constant(s);
+    for (const s of statements("variables")) this.variable(s);
+    for (const s of statements("colorsets")) this.colourSet(s);
+    this.reader.declared();
+    for (const s of statements("functions", "colorfunctions")) this.function(s);
+    for (const s of statements("places")) this.place(s);
+    const transitions = new Set<string>();
+    for (const s of statements("transitions")) this.transition(s, transitions);
+    const declared = new Set((d.functions ?? []).map((f) => f.name));
+    for (const s of statements("observers")) {
+      const m = /^([A-Za-z_]\w*)\s*=\s*([\s\S]+)$/.exec(s.text);
+      if (!m) this.fail(`cannot read the observer "${s.text}"`, s.line);
+      (d.observers ??= []).push({ name: m[1], kind: s.label === "transition" ? "transition" : "place", expression: fromSnoopyRate(m[2], { declared }) });
     }
 
-    // Arcs from conditions and updates.
-    let n = 0;
-    const arc = (source: string, target: string, kind: Arc["kind"], inscription: string) =>
-      net.arcs.push({ id: `a${n++}`, source, target, kind, inscription });
-    for (const { t, conditions, updates } of pendingArcs) {
-      if (coloured) {
-        this.colouredArcs(t, conditions, updates, placeIds, placeSet, arc, sets);
-        continue;
-      }
-      for (const c of splitTerms(conditions)) {
-        // "<=" must be tried before "<" (and ">=" before ">"), or "[P <= 2]" reads as "P < (= 2)".
-        const m = /^\[\s*([A-Za-z_][A-Za-z0-9_]*)\s*(>=|<=|<|=|>)\s*(.+)\]$/s.exec(c);
-        if (!m) this.fail(`cannot read the condition "${c}" of "${t.name}".`);
-        const pid = placeIds.get(m[1]);
-        if (!pid) this.fail(`the condition "${c}" of "${t.name}" uses the unknown place "${m[1]}".`);
-        const w = m[3].trim();
-        const plusOne = isIntegerText(w) ? String(Number(w) + 1) : `${w} + 1`;
-        if (m[2] === ">=") arc(pid, t.id, "read", w);
-        else if (m[2] === ">") arc(pid, t.id, "read", plusOne);
-        else if (m[2] === "<=") arc(pid, t.id, "inhibitor", plusOne);
-        else if (m[2] === "<") arc(pid, t.id, "inhibitor", w);
-        else arc(pid, t.id, "equal", w);
-      }
-      for (const u of splitTerms(updates)) {
-        const m = /^\[\s*([A-Za-z_][A-Za-z0-9_]*)\s*([-+=])\s*(.+)\]$/s.exec(u);
-        if (!m) this.fail(`cannot read the update "${u}" of "${t.name}".`);
-        const pid = placeIds.get(m[1]);
-        if (!pid) this.fail(`the update "${u}" of "${t.name}" uses the unknown place "${m[1]}".`);
-        const w = m[3].trim();
-        if (m[2] === "-") arc(pid, t.id, "normal", w);
-        else if (m[2] === "+") arc(t.id, pid, "normal", w);
-        else if (w === "0") arc(pid, t.id, "reset", "");
-        else this.fail(`the update "${u}" of "${t.name}" sets a place to ${w}; only resets to 0 are supported.`);
-      }
+    if (!this.coloured) {
+      const inputs = rateInputs(this.net);
+      for (const t of this.net.transitions) if (t.rate && t.kind !== "scheduled") t.rate = fromSnoopyRate(t.rate, { declared, inputs: inputs.get(t.id) });
     }
-    if (net.arcs.some((a) => a.kind !== "normal") && net.netClass === "pt") net.netClass = "xpt";
-    // exportCandl writes places without a colour set as "Dot"; declare it if the file does not.
-    if (coloured && net.places.some((p) => p.colourSet === "Dot") && !sets.some((c) => c.name === "Dot")) sets.unshift({ name: "Dot", type: "dot" });
+    if (this.net.netClass === "pt" && this.net.arcs.some((a) => a.kind !== "normal")) this.net.netClass = "xpt";
+    if (this.net.places.some((p) => p.colourSet === "Dot") && !d.colourSets.some((c) => c.name === "Dot")) d.colourSets.unshift({ name: "Dot", type: "dot" });
     try {
-      checkDeclarations(net);
+      checkDeclarations(this.net);
     } catch (e) {
       throw new Error(`ANDL: ${(e as Error).message}`);
     }
-    for (const t of net.transitions) {
-      if (t.rate)
-        try {
-          parse(t.rate);
-        } catch (e) {
-          this.warnOnce(`The function of "${t.name}" (${t.rate}) is not a valid expression: ${(e as Error).message}`);
-        }
-    }
-    return { net, warnings: this.warnings };
+    return { net: this.net, warnings: this.warnings };
   }
 
-  /** One CANDL colour set: "Kw Name = definition". */
-  private colourSet(kw: string, name: string, def: string, net: Net): ColourSetDecl {
-    const sets = net.declarations.colourSets;
-    const k = kw.toLowerCase();
-    const alias = this.aliases.get(name);
-    if (alias && sets.some((c) => c.name === alias)) return { name, type: "alias", components: [alias] };
-    if (k === "dot" || /^\{\s*dot\s*\}$/.test(def)) return { name, type: "dot" };
-    let m = /^PROD\s*\(([\s\S]*)\)$/i.exec(def);
-    if (m) return { name, type: "product", components: splitList(m[1]) };
-    // UNVERIFIED: exportCandl refuses unions (as Snoopy does); this form is only a guess.
-    m = /^UNION\s*\(([\s\S]*)\)$/i.exec(def);
-    if (m) return { name, type: "union", components: splitList(m[1]) };
-    m = /^([A-Za-z_]\w*)\s*\[([\s\S]*)\]$/.exec(def);
-    if (m) return { name, type: "subset", components: [m[1]], predicate: m[2].trim() };
-    m = /^([A-Za-z_]\w*)$/.exec(def);
-    if (m && sets.some((c) => c.name === m![1])) return { name, type: "alias", components: [m[1]] };
-    if (k === "bool") return { name, type: "bool" };
-    m = /^\{([\s\S]*)\}$/.exec(def);
-    if (!m) this.fail(`cannot read the definition of the colour set "${name}": ${def}`);
-    const inner = m[1].trim();
-    const range = /^([+-]?\w+)\s*\.\.\s*([+-]?\w+)$/.exec(inner);
-    const bound = (x: string) => {
-      const v = /^[+-]?\d+$/.test(x) ? Number(x) : Number(net.declarations.constants.find((c) => c.name === x)?.value);
-      if (!Number.isInteger(v)) this.fail(`the bound "${x}" of the colour set "${name}" is not a whole number.`);
-      return v;
-    };
-    if (range) return { name, type: "int", min: bound(range[1]), max: bound(range[2]) };
-    const values = splitList(inner);
-    if (k === "string" || (values.length && values.every((v) => /^".*"$/.test(v))))
-      return { name, type: "string", values: values.map((v) => v.replace(/^"(.*)"$/, "$1")) };
-    if (k === "int") {
-      const nums = values.map(Number);
-      const lo = Math.min(...nums);
-      if (nums.some((n) => !Number.isInteger(n)) || [...nums].sort((a, b) => a - b).some((n, i) => n !== lo + i))
-        this.fail(`the integer colour set "${name}" is not a range of consecutive numbers; only ranges are supported.`);
-      return { name, type: "int", min: lo, max: lo + nums.length - 1 };
-    }
-    return { name, type: "enum", values };
-  }
-
-  /** A CANDL multiset (marking or "{...}" inscription) in our notation for a place of colour set cs. */
-  private multiset(text: string, cs: string, sets: ColourSetDecl[]): string {
-    let s = text.trim();
-    if (s.startsWith("{") && s.endsWith("}")) s = s.slice(1, -1).trim();
-    s = s.replace(/\ball\(\s*\)/g, `all(${cs})`);
-    if (sets.find((c) => c.name === cs)?.type === "dot") {
-      const m = /^(\d+)\s*`\s*dot$/.exec(s);
-      if (m) return m[1];
-    }
-    return s;
-  }
-
-  /** CANDL conditions ("[guard]", "[P >= {ms}]", "[P < {ms}]", "[P = {ms}]") and updates ("[P - {ms}]", "[P + {ms}]", "[P = 0]"). */
-  private colouredArcs(
-    t: Transition,
-    conditions: string,
-    updates: string,
-    placeIds: Map<string, string>,
-    placeSet: Map<string, string>,
-    arc: (source: string, target: string, kind: Arc["kind"], inscription: string) => void,
-    all: ColourSetDecl[],
-  ) {
-    const guards: string[] = [];
-    for (const c of splitTerms(conditions)) {
-      const m = /^\[\s*([A-Za-z_]\w*)\s*(>=|<|=)\s*(\{[\s\S]*\})\s*\]$/.exec(c);
-      if (m && placeIds.has(m[1])) {
-        const kind = m[2] === ">=" ? "read" : m[2] === "<" ? "inhibitor" : "equal";
-        arc(placeIds.get(m[1])!, t.id, kind, this.multiset(m[3], placeSet.get(m[1])!, all));
+  /** The statements of each section. */
+  private sections(): Map<string, Statement[]> {
+    const out = new Map<string, Statement[]>();
+    let section: string | undefined;
+    let label: string | undefined;
+    let line = this.line();
+    let counted = this.pos;
+    for (;;) {
+      this.take(/\s+/y);
+      if (this.take(/\}/y)) return out;
+      // Transitions have their name on a line of its own, so the colon must follow a label at once.
+      const word = this.peek(/([A-Za-z_]\w*)[ \t]*:(?!=)/y);
+      if (word && SECTIONS.includes(word[1])) {
+        section = word[1];
+        label = undefined;
+      } else if (!section) this.fail("expected a section such as constants:, places: or transitions:");
+      else if (word && (section === "constants" || section === "parameters" || LABELS[section]?.includes(word[1]))) label = word[1];
+      else if (word && section !== "variables" && section !== "transitions") this.fail(`unknown section "${word[1]}:"`);
+      else {
+        // The names of the sets of values, if the constants have more than one value.
+        if (this.take(/valuesets\s*\[[^\]]*\]\s*;?/y)) continue;
+        for (let i = this.src.indexOf("\n", counted); i >= 0 && i < this.pos; i = this.src.indexOf("\n", i + 1)) line++;
+        counted = this.pos;
+        const text = this.until(";");
+        if (!text && this.pos >= this.src.length) this.fail('expected "}"');
+        this.expect(";");
+        if (!out.has(section)) out.set(section, []);
+        if (text) out.get(section)!.push({ text, line, ...(label && { label }) });
         continue;
       }
-      const g = /^\[([\s\S]*)\]$/.exec(c);
-      if (!g) this.fail(`cannot read the condition "${c}" of "${t.name}".`);
-      guards.push(g[1].trim());
+      this.pos += word![0].length;
     }
-    if (guards.length) t.guard = guards.length === 1 ? guards[0] : guards.map((g) => `(${g})`).join(" & ");
-    for (const u of splitTerms(updates)) {
-      const m = /^\[\s*([A-Za-z_]\w*)\s*([-+=])\s*([\s\S]+)\]$/.exec(u);
-      if (!m) this.fail(`cannot read the update "${u}" of "${t.name}".`);
-      const pid = placeIds.get(m[1]);
-      if (!pid) this.fail(`the update "${u}" of "${t.name}" uses the unknown place "${m[1]}".`);
-      const w = m[3].trim();
-      if (m[2] === "=") {
-        if (w !== "0") this.fail(`the update "${u}" of "${t.name}" sets a place to ${w}; only resets to 0 are supported.`);
-        arc(pid, t.id, "reset", "");
-      } else {
-        const ms = this.multiset(w, placeSet.get(m[1])!, all);
-        if (m[2] === "-") arc(pid, t.id, "normal", ms);
-        else arc(t.id, pid, "normal", ms);
+  }
+
+  private constant({ text, label, line }: Statement) {
+    const m = /^([A-Za-z_]\w*)\s+([A-Za-z_]\w*)\s*=\s*([\s\S]+)$/.exec(text);
+    if (!m) this.fail(`cannot read the constant "${text}"`, line);
+    let value = m[3].trim();
+    const sets = /^\[([\s\S]*)\]$/.exec(value);
+    if (sets) {
+      const values = splitTop(sets[1], ":").map((v) => v.trim());
+      if (values.slice(1).some((v) => v !== "")) this.warn("Constants with several values were imported with the first one only.");
+      value = values.find((v) => v !== "") ?? "0";
+    }
+    this.net.declarations.constants.push({
+      name: m[2],
+      value: this.coloured ? this.reader.constantValue(value, m[1]) : value,
+      ...(label && label !== "all" && { group: label }),
+    });
+  }
+
+  private variable({ text, line }: Statement) {
+    const m = /^([A-Za-z_]\w*)\s*:\s*([A-Za-z_][\w\s,]*)$/.exec(text);
+    if (!m) this.fail(`cannot read the variable "${text}"`, line);
+    for (const name of m[2].split(",").map((v) => v.trim()).filter(Boolean)) {
+      this.net.declarations.variables.push({ name, colourSet: m[1] });
+      this.variables.add(name);
+    }
+  }
+
+  private colourSet({ text, line }: Statement) {
+    const sets = this.net.declarations.colourSets;
+    const m = /^(?:([A-Za-z_]\w*)\s+)?([A-Za-z_]\w*)\s*=\s*([\s\S]+)$/.exec(text);
+    if (!m) this.fail(`cannot read the colour set "${text}"`, line);
+    const [, keyword = "", name, definition] = m;
+    if (sets.some((c) => c.name === name)) this.fail(`the colour set "${name}" is declared twice.`, line);
+    const known = (set: string) => sets.some((c) => c.name === set);
+    const alias = this.aliases.get(name) ?? (/^[A-Za-z_]\w*$/.test(definition) ? definition : undefined);
+    if (alias !== undefined && known(alias)) {
+      sets.push({ name, type: "alias", components: [alias] });
+      return;
+    }
+    const parts = /^(PROD|UNION)\s*\(([\s\S]*)\)$/i.exec(definition) ?? (/^\w+(\s*\+\s*\w+)+$/.test(definition) ? ["", "UNION", definition.replace(/\+/g, ",")] : undefined);
+    if (parts) {
+      this.reader.colourSet(name, parts[1].toUpperCase() === "PROD" ? "product" : "union", parts[2]);
+      return;
+    }
+    const subset = /^([A-Za-z_]\w*)\s*\[([\s\S]*)\]$/.exec(definition);
+    if (subset) {
+      if (!known(subset[1])) this.fail(`the colour set "${name}" is taken from the unknown colour set "${subset[1]}"`, line);
+      // Older versions of Donwinne wrote the condition as it is here.
+      if (/\bcomponent\s*\(/.test(subset[2])) sets.push({ name, type: "subset", components: [subset[1]], predicate: subset[2].trim() });
+      else this.reader.colourSet(name, subset[1], definition);
+      return;
+    }
+    const colours = /^\{([\s\S]*)\}$/.exec(definition)?.[1].trim();
+    if (colours === undefined) this.fail(`cannot read the definition of the colour set "${name}": ${definition}`, line);
+    const listed = splitTop(colours, ",").map((v) => v.trim());
+    const all = (pattern: RegExp) => listed.every((v) => pattern.test(v));
+    const type = ["dot", "enum", "int", "bool", "string"].includes(keyword.toLowerCase())
+      ? keyword.toLowerCase()
+      : colours === "dot"
+        ? "dot"
+        : all(/^".*"$/)
+          ? "string"
+          : all(/^(true|false)$/)
+            ? "bool"
+            : all(/^[+-]?\d+$|\.\./)
+              ? "int"
+              : "enum";
+    this.reader.colourSet(name, type, colours.replace(/\s*\.\.\s*/g, "-"));
+  }
+
+  private function({ text, line }: Statement) {
+    const m = /^(?:([A-Za-z_]\w*)\s+)?([A-Za-z_]\w*)\s*\(([^()]*)\)\s*(?:=\s*([\s\S]+)|\{([\s\S]*)\})$/.exec(text);
+    if (!m) this.fail(`cannot read the function "${text}"`, line);
+    const [, type = "double", name, list] = m;
+    const body = (m[4] ?? m[5]).trim().replace(/;$/, "");
+    const fns = (this.net.declarations.functions ??= []);
+    if (!this.coloured) {
+      fns.push({ name, params: splitParams(list), body: fromSnoopyRate(body, { declared: new Set() }) });
+      return;
+    }
+    const params = typedParams(list);
+    const real = !/^(int|bool)$/.test(type) && !this.net.declarations.colourSets.some((c) => c.name === type);
+    fns.push({ name, params: params.map((p) => p.name), body: this.reader.colours(body, { real }, `The function "${name}"`, colourScope(this.net.declarations, params)) });
+  }
+
+  private place({ text, label, line }: Statement) {
+    const m = /^([A-Za-z_]\w*)(?:\s+([A-Za-z_]\w*))?\s*(\{[^{}]*\})?\s*(?:=\s*([\s\S]+))?$/.exec(text);
+    if (!m) this.fail(`cannot read the place "${text}"`, line);
+    if (!this.coloured && m[2]) this.fail(`"${m[1]}" looks like a coloured place ("ColourSet name = marking;"), but the net type is not coloured.`, line);
+    if (this.coloured && !m[2]) this.fail(`the place "${m[1]}" has no colour set`, line);
+    const name = m[2] ?? m[1];
+    if (this.placeNamed.has(name)) this.fail(`the place "${name}" is declared twice.`, line);
+    const { places } = this.net;
+    const p: Place = { id: `p${places.length}`, name, ...gridPosition(places.length), marking: "" };
+    if (label === "continuous" && this.base === "hybrid") p.continuous = true;
+    if (m[3]?.includes("fix")) p.fixed = true;
+    const marking = (m[4] ?? "").trim();
+    if (this.coloured) {
+      p.colourSet = m[1];
+      const rows = splitTop(marking, "++").map((term) => {
+        // [condition]count`(variables), or count`colour, or just a colour.
+        const condition = /^\s*\[([\s\S]*)\]\s*([^\]]*)$/.exec(term);
+        const parts = splitTop(condition ? condition[2] : term, "`").map((x) => x.trim());
+        const [count, colour] = parts.length > 1 ? parts : ["1", parts[0]];
+        return condition ? { colours: condition[1], count, tuple: colour } : { colours: colour, count, tuple: "" };
+      });
+      if (marking) p.marking = this.dots(this.reader.marking(name, m[1], isContinuousPlace(this.net, p), rows), m[1]);
+    } else if (marking !== "0") p.marking = marking;
+    places.push(p);
+    this.placeNamed.set(name, p);
+  }
+
+  /** n`dot as n, for places that hold black tokens. */
+  private dots(text: string, set: string): string {
+    if ((baseSet(set, this.reader.scope)?.type ?? "dot") !== "dot") return text;
+    const m = /^(?:([\w.]+)`)?dot$/.exec(text.trim());
+    return m ? (m[1] ?? "1") : text;
+  }
+
+  private transition({ text, label, line }: Statement, known: Set<string>) {
+    const [head, conditions = "", updates = "", ...rest] = splitTop(text, ":");
+    const m = /^([A-Za-z_]\w*)\s*(?:\{([\s\S]*)\})?$/.exec(head.trim());
+    if (!m) this.fail(`cannot read the transition "${head.trim()}"`, line);
+    const name = m[1];
+    if (known.has(name)) this.fail(`the transition "${name}" is declared twice.`, line);
+    known.add(name);
+    const { transitions } = this.net;
+    const at = gridPosition(transitions.length);
+    const t: Transition = { id: `t${transitions.length}`, name, x: at.x + 60, y: at.y + 60 };
+    transitions.push(t);
+    const kind: TransitionKind | undefined = !this.base ? undefined : this.base === "continuous" ? "continuous" : label === "timed" ? "deterministic" : ((label as TransitionKind) ?? "stochastic");
+    if (kind && kind !== defaultTransitionKind(this.net.netClass)) t.kind = kind;
+    const attributes = m[2] ?? "";
+    const guards = [...splitTop(attributes, ",").flatMap((x) => /^\s*\[([\s\S]*)\]\s*$/.exec(x)?.[1] ?? [])];
+    if (/\brev\b/.test(attributes.replace(/\[[\s\S]*\]/, ""))) this.warn("Reversible transitions ({rev}) were imported in their forward direction only.");
+    const own: Arc[] = [];
+    const arc = (p: Place, kind: ArcKind, inscription: string, output = false) => {
+      own.push({ id: `a${this.arcCount++}`, source: output ? t.id : p.id, target: output ? p.id : t.id, kind, inscription });
+    };
+    const terms = (list: string, what: string) =>
+      splitTop(list, "&").map((x) => x.trim()).filter(Boolean).map((x) => {
+        const inside = /^\[([\s\S]*)\]$/.exec(x)?.[1];
+        if (inside === undefined) this.fail(`cannot read the ${what} "${x}" of "${name}".`, line);
+        return { text: x, inside: inside.trim() };
+      });
+    for (const c of terms(conditions, "condition")) {
+      const test = /^([A-Za-z_]\w*)\s*(?:(>=|<=|<|=|>)\s*([\s\S]+))?$/.exec(c.inside);
+      const p = test && !this.variables.has(test[1]) ? this.placeNamed.get(test[1]) : undefined;
+      if (this.coloured && !p) guards.push(c.inside);
+      else if (!test) this.fail(`cannot read the condition "${c.text}" of "${name}".`, line);
+      else if (!p) this.fail(`the condition "${c.text}" of "${name}" uses the unknown place "${test[1]}".`, line);
+      else this.condition(p, t, test[2], test[3] ?? "", arc);
+    }
+    for (const u of terms(updates, "update")) {
+      const change = /^([A-Za-z_]\w*)\s*([-+=])\s*([\s\S]+)$/.exec(u.inside);
+      if (!change) this.fail(`cannot read the update "${u.text}" of "${name}".`, line);
+      const p = this.placeNamed.get(change[1]);
+      if (!p) this.fail(`the update "${u.text}" of "${name}" uses the unknown place "${change[1]}".`, line);
+      const w = change[3].trim();
+      if (change[2] === "-") arc(p, "normal", this.weight(w, p, t));
+      else if (change[2] === "+") arc(p, "normal", this.weight(w, p, t), true);
+      else if (this.coloured) arc(p, "reset", this.colours(w, p, t));
+      else {
+        arc(p, "reset", "");
+        if (w !== "0") arc(p, "normal", w, true);
       }
     }
-  }
-
-  private warnOnce(w: string) {
-    if (!this.warnings.includes(w)) this.warnings.push(w);
-  }
-}
-
-function isIntegerText(s: string) {
-  return /^\d+$/.test(s);
-}
-
-/** Section labels of ANDL and CANDL. */
-const SECTIONS = ["constants", "parameters", "places", "transitions", "observers", "functions", "colorsets", "variables", "colorfunctions"];
-
-/** Splits "a, b, (c, d)" at top-level commas. */
-function splitList(s: string): string[] {
-  const out: string[] = [];
-  let depth = 0;
-  let quoted = false;
-  let start = 0;
-  for (let i = 0; i < s.length; i++) {
-    const c = s[i];
-    if (c === '"') quoted = !quoted;
-    else if (quoted) continue;
-    else if (c === "(" || c === "[" || c === "{") depth++;
-    else if (c === ")" || c === "]" || c === "}") depth--;
-    else if (c === "," && depth === 0) {
-      out.push(s.slice(start, i).trim());
-      start = i + 1;
+    this.net.arcs.push(...this.withEqualArcs(own, kind));
+    if (this.coloured) {
+      const guard = guards.map((g) => this.reader.colours(g, {}, `The guard of "${name}"`)).filter((g) => g !== "" && g !== "true");
+      if (guard.length) t.guard = guard.length === 1 ? guard[0] : guard.map((g) => `(${g})`).join(" & ");
     }
+    const rate = rest.join(":").trim();
+    if (!rate) return;
+    if (!this.base) this.warn("Functions on transitions of an untimed net were ignored.");
+    else t.rate = this.rate(rate, name, kind === "scheduled");
   }
-  out.push(s.slice(start).trim());
-  return out.filter((x) => x !== "");
-}
 
-/** Splits "[a] & [b]" at top-level "&" between bracketed terms. */
-function splitTerms(s: string): string[] {
-  const out: string[] = [];
-  let depth = 0;
-  let start = 0;
-  for (let i = 0; i < s.length; i++) {
-    const c = s[i];
-    if (c === "[" || c === "(" || c === "{") depth++;
-    else if (c === "]" || c === ")" || c === "}") depth--;
-    else if (c === "&" && depth === 0) {
-      out.push(s.slice(start, i).trim());
-      start = i + 1;
+  /** A condition as an arc; one without a comparison is a modifier arc. */
+  private condition(p: Place, t: Transition, test: string | undefined, text: string, arc: (p: Place, kind: ArcKind, inscription: string) => void) {
+    if (!test) return arc(p, "modifier", "");
+    const w = this.weight(text, p, t);
+    if (test === ">=" || test === "<" || test === "=") {
+      const colours = this.coloured && test === ">=" && this.base ? someOf(w) : undefined;
+      if (colours !== undefined) return arc(p, "modifier", this.dots(colours, p.colourSet!) === "1" || /^all\(\w*\)$/.test(colours) ? "" : colours);
+      return arc(p, test === ">=" ? "read" : test === "<" ? "inhibitor" : "equal", w);
     }
+    const more = /^\d+$/.test(w) ? String(Number(w) + 1) : `${w} + 1`;
+    arc(p, test === ">" ? "read" : "inhibitor", more);
   }
-  out.push(s.slice(start).trim());
-  return out.filter((x) => x !== "");
+
+  /** The weight or the inscription of an arc. */
+  private weight(text: string, p: Place, t: Transition): string {
+    if (!this.coloured) return text.trim();
+    const inside = /^\{([\s\S]*)\}$/.exec(text.trim())?.[1] ?? text;
+    return this.dots(this.reader.colours(inside, { own: p.colourSet, realAmounts: isContinuousPlace(this.net, p) }, `The inscription of an arc between "${p.name}" and "${t.name}"`), p.colourSet!);
+  }
+
+  /** The colours that a reset arc takes away; empty for all of them. */
+  private colours(text: string, p: Place, t: Transition): string {
+    if (text === "0") return "";
+    const colours = this.weight(text, p, t);
+    return colours === `all(${p.colourSet})` || (colours === "1" && this.dots("dot", p.colourSet!) === "1") ? "" : colours;
+  }
+
+  /** At least n and less than n + 1 tokens are exactly n on a discrete place. */
+  private withEqualArcs(arcs: Arc[], kind: TransitionKind | undefined): Arc[] {
+    if (kind === "continuous") return arcs;
+    const tests = new Map<string, Arc[]>();
+    for (const a of arcs) if (["read", "inhibitor", "equal"].includes(a.kind)) tests.set(a.source, [...(tests.get(a.source) ?? []), a]);
+    const dropped = new Set<Arc>();
+    for (const [place, own] of tests) {
+      const [read, inhibitor] = [own.find((a) => a.kind === "read"), own.find((a) => a.kind === "inhibitor")];
+      if (own.length !== 2 || !read || !inhibitor || isContinuousPlace(this.net, this.net.places.find((p) => p.id === place)!)) continue;
+      if (!isOneMore(read.inscription, inhibitor.inscription)) continue;
+      read.kind = "equal";
+      dropped.add(inhibitor);
+    }
+    return arcs.filter((a) => !dropped.has(a));
+  }
+
+  private rate(text: string, transition: string, scheduled: boolean): string | undefined {
+    const what = `the rate of "${transition}"`;
+    const rows = (this.coloured ? splitTop(text, "++") : [text]).map((term) => {
+      const m = this.coloured ? /^\s*\[/.test(term) && splitCondition(term.trim()) : undefined;
+      return m || { condition: "", value: term };
+    });
+    // In uncoloured nets the arcs count too: see read().
+    if (!scheduled) return this.coloured ? this.reader.rate(what, rows) : text.trim() || undefined;
+    if (rows.length > 1) this.warn(`Only the first schedule of "${transition}" was imported: here all colours have the same one.`);
+    const [begin, repetition = "0", end = "_SimEnd"] = splitTop(rows[0].value, ",");
+    return scheduleText(begin, repetition, end);
+  }
 }
 
+/** "[condition] value" in its two parts. */
+function splitCondition(text: string): { condition: string; value: string } | undefined {
+  let depth = 0;
+  for (let i = 0; i < text.length; i++) {
+    if (text[i] === "[") depth++;
+    else if (text[i] === "]" && --depth === 0) return { condition: text.slice(1, i), value: text.slice(i + 1) };
+  }
+  return undefined;
+}
+
+/** The colours of an inscription that asks for 0 of each; undefined for any other. */
+function someOf(inscription: string): string | undefined {
+  let zero = true;
+  const colours = (e: Expr): Expr => {
+    if (e.k === "bin" && e.op === "++") return { ...e, l: colours(e.l), r: colours(e.r) };
+    if (e.k === "call" && e.name === "when" && e.args.length === 2) return { ...e, args: [e.args[0], colours(e.args[1])] };
+    if (e.k === "bin" && e.op === "`" && e.l.k === "num" && e.l.v === 0) return e.r;
+    zero = false;
+    return e;
+  };
+  try {
+    const e = parse(inscription);
+    if (e.k === "num" && e.v === 0) return "dot";
+    const out = printExpr(colours(e), PLAIN);
+    return zero ? out : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Whether `b` asks for one token more than `a` of the same colour. */
+function isOneMore(a: string, b: string): boolean {
+  const parts = (src: string): [Expr, string] => {
+    const e = parse(src);
+    return e.k === "bin" && e.op === "`" ? [e.l, printExpr(e.r, PLAIN)] : [e, ""];
+  };
+  try {
+    const [n, colour] = parts(a);
+    const [m, other] = parts(b);
+    if (colour === other) return printExpr(oneMore(n), PLAIN) === printExpr(m, PLAIN);
+    // A colour without a count is one of it.
+    return !colour && m.k === "num" && m.v === 2 && printExpr(parse(a), PLAIN) === other;
+  } catch {
+    return false;
+  }
+}

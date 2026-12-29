@@ -5,7 +5,7 @@ import { analyseAlgebra } from "./algebra";
 import { analyseBehaviour, structurallyFaithful } from "./behaviour";
 import { analyseDynamics } from "./dynamics";
 import { computeInvariants, incidenceMatrix } from "./invariants";
-import { checkAbort, toPTNet } from "./ptnet";
+import { checkAbort, emptyView, matrixProblem, toPTNet } from "./ptnet";
 import { siphonsAndTraps } from "./siphons";
 import { netGraph, structuralProperties } from "./structure";
 import type { AnalysisOptions, AnalysisReport, BehaviourResult, Check, DynamicsResult, NodeRef, Status, StructuralAnalysis, StructuralProperties, SummaryGroup, SummaryItem } from "./types";
@@ -155,7 +155,9 @@ function addAlgebra(add: Add, a: StructuralAnalysis, places: number): void {
 export function analyseNet(net: Net, opts: AnalysisOptions = {}): AnalysisReport {
   const { signal } = opts;
   checkAbort(signal);
-  const pt = toPTNet(net);
+  const view = toPTNet(net);
+  const tooLarge = matrixProblem(view);
+  const pt = tooLarge ? emptyView(view.warnings, [...view.errors, tooLarge]) : view;
   const empty = pt.places.length + pt.transitions.length === 0;
   const incidence = incidenceMatrix(pt);
   checkAbort(signal);
@@ -235,10 +237,10 @@ export function analyseNet(net: Net, opts: AnalysisOptions = {}): AnalysisReport
     net: {
       name: net.name,
       netClass: net.netClass,
-      unfolded: pt.unfolded,
-      places: pt.places.length,
-      transitions: pt.transitions.length,
-      arcs: pt.arcs.length,
+      unfolded: view.unfolded,
+      places: view.places.length,
+      transitions: view.transitions.length,
+      arcs: view.arcs.length,
     },
     warnings: [...new Set(pt.warnings)],
     errors: pt.errors,

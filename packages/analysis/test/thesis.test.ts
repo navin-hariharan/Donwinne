@@ -10,9 +10,9 @@
 //    (colourBlindProjection: token counts summed over colours, one transition per coloured
 //    transition, no capacities, as in Snoopy). Its initial markings are exactly those Charlie
 //    prints, it reproduces every garage verdict, all eight path lengths and the dead-state counts.
-//    The conference room's interleaving graph has more than 5 million states, so it is cut off and
-//    checked three-valued. Not reproduced: the sizes of the "maximum concurrency" graphs drawn
-//    "only for visualisation" (Figs 7.41-7.42).
+//    The conference room's interleaving graph has 8,444,887 states, so here it is cut off and
+//    checked three-valued (thesis-complete.test.ts checks all of it). Not reproduced: the sizes of
+//    the "maximum concurrency" graphs drawn "only for visualisation" (Figs 7.41-7.42).
 // 2. Coloured. The APNs of Figs 4.15 and 4.17 with users 1 and 2, one database token per user
 //    and capacities 1 per colour. Formulas name places by base name, which sums the colours. The
 //    maximal-step graph is complete and small; the interleaving graph is cut off and checked
@@ -306,7 +306,7 @@ describe("Thesis chapter 7: paths (§7.3.1, §7.3.2)", () => {
 // The colour-blind reading (the thesis's own)
 
 const tapn: Record<CaseNet, () => Net> = { garage: () => ambientGarageTapn(), conference: () => ambientConferenceRoomTapn() };
-/** Conference room: states of the colour-blind interleaving graph explored (the whole has more than 5 million). */
+/** Conference room: states of the colour-blind interleaving graph explored (the whole has 8,444,887). */
 const CB_CONFERENCE_LIMIT = 300_000;
 
 function colourBlind(which: CaseNet, semantics: "interleaving" | "maximalSteps", limit = which === "garage" || semantics === "maximalSteps" ? 1_000_000 : CB_CONFERENCE_LIMIT): TransitionSystem {

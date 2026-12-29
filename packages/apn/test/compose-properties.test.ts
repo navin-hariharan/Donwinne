@@ -7,6 +7,7 @@ import { backwardCompose, forwardCompose, isCompositeStepNet, isForwardComposite
 import { fig410, fig411, fig412, fig49 } from "../src/model-figures";
 import { analyseApn, controlPlacesOf } from "../src/model-structure";
 import {
+  interleavingGraphAsync,
   isKBounded,
   isLive,
   isLiveMarking,
@@ -236,6 +237,18 @@ describe("Sec. 4.4.1: behavioural properties", () => {
       const blocked = net.places.find((p) => p.name === "ctrl_r")!.marking === "b";
       if (!blocked) expect(isReversible(net).ok, `seed ${seed}`).toBe(false);
     }
+  });
+
+  it("gives the same interleaving graph with pauses, and the part found so far when it is stopped", async () => {
+    const { net } = randomComposite(9, 5);
+    const whole = reachabilityGraph(net, { semantics: "interleaving" });
+    expect(await interleavingGraphAsync(net)).toEqual(whole);
+    // Stopped before it starts, only the initial marking is known, and its successors are open.
+    const stop = new AbortController();
+    stop.abort();
+    const part = await interleavingGraphAsync(net, { signal: stop.signal });
+    expect(part.markings.map(markingKey)).toEqual([markingKey(whole.markings[0])]);
+    expect(part).toMatchObject({ complete: false, open: [0] });
   });
 
   it("with capacity 1, interleaving firing reaches the same markings as the step semantics (model-properties)", () => {

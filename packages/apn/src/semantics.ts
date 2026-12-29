@@ -27,7 +27,7 @@ import {
   initialMarking,
   identifiers,
   isAmbient,
-  parseCached,
+  parseMarking,
   showValue,
   valueKey,
 } from "@pns/core";
@@ -249,7 +249,7 @@ export function markingPairs(net: Net | AmbientNet, M: Marking): string[] {
   return out.sort(naturalCompare);
 }
 
-/** Build a marking from "(p, c)" pairs or a { place name: multiset text } record. Unknown places throw. */
+/** Build a marking from "(p, c)" pairs or a { place name: multiset text } record. Unknown places and colours throw. */
 export function markingFrom(net: Net | AmbientNet, tokens: Record<string, string> | string[]): Marking {
   const an = asAmbient(net);
   const M: Marking = Array.from({ length: an.cn.slotCount }, () => new Multiset());
@@ -258,20 +258,17 @@ export function markingFrom(net: Net | AmbientNet, tokens: Record<string, string
     if (!p) throw new Error(`No place named ${name}`);
     return p;
   };
-  const parseColour = (src: string): Value => evaluate(parseCached(src), envFor(an.cn, {}));
   if (Array.isArray(tokens)) {
     for (const pair of tokens) {
       const m = /^\(\s*([^,]+?)\s*,\s*(.+?)\s*\)$/.exec(pair.trim());
       if (!m) throw new Error(`"${pair}" is not a (place, colour) pair`);
       const p = slotOf(m[1]);
-      M[p.slot] = M[p.slot].plus(Multiset.of(parseColour(m[2])));
+      M[p.slot] = M[p.slot].plus(parseMarking(an.cn, m[2], p));
     }
   } else {
     for (const [name, text] of Object.entries(tokens)) {
       const p = slotOf(name);
-      if (!text.trim()) continue;
-      const v = parseColour(text);
-      M[p.slot] = v instanceof Multiset ? v : Multiset.of(v);
+      M[p.slot] = parseMarking(an.cn, text, p);
     }
   }
   return M;

@@ -5,6 +5,11 @@ import { Bdd, Zdd } from "./bdd";
 import { FTError, FTModel, buildModel, modelProbabilities } from "./structure";
 import { simulateModel } from "./montecarlo";
 
+/** Cut sets are looked at one by one only up to this number: a tree can have more than fit into memory. */
+const MOST_SETS = 1_000_000;
+/** The cut sets that {@link topEventAnalysis} lists. */
+const MOST_LISTED = 10_000;
+
 /** A fault tree compiled to a BDD. */
 export interface CompiledFaultTree {
   model: FTModel;
@@ -24,6 +29,20 @@ export interface CompiledFaultTree {
  */
 export function compileFaultTree(netOrModel: Net | FTModel): CompiledFaultTree {
   const model = "order" in netOrModel ? netOrModel : buildModel(netOrModel);
+  return withinTheStack(() => toBdd(model));
+}
+
+/** The diagrams are walked by recursion, one call for each event on the way down. */
+function withinTheStack<T>(work: () => T): T {
+  try {
+    return work();
+  } catch (e) {
+    if (e instanceof RangeError) throw new FTError("The fault tree has too many events for an exact analysis");
+    throw e;
+  }
+}
+
+function toBdd(model: FTModel): CompiledFaultTree {
   const variables = model.basics;
   const index = new Map(variables.map((b, i) => [b, i]));
   const bdd = new Bdd(variables.length);
@@ -67,37 +86,51 @@ export interface CutSetOptions {
   maxSets?: number;
 }
 
+/** Event ids instead of variables: the smallest sets first, then in the order of the events' names. */
 function sortSets(sets: number[][], c: CompiledFaultTree): string[][] {
   const names = c.variables.map((v) => c.model.nodes.get(v)!.source.name);
+  const byName = names.map((_, i) => i).sort((a, b) => names[a].localeCompare(names[b]) || a - b);
+  const place: number[] = [];
+  byName.forEach((v, i) => (place[v] = i));
+  const compare = (a: number[], b: number[]) => {
+    const i = a.findIndex((x, i) => x !== b[i]);
+    return i < 0 ? 0 : a[i] - b[i];
+  };
   return sets
-    .map((s) => [...s].sort((a, b) => names[a].localeCompare(names[b]) || a - b))
-    .sort((a, b) => a.length - b.length || cmpArrays(a.map((i) => names[i]), b.map((i) => names[i])))
-    .map((s) => s.map((i) => c.variables[i]));
+    .map((s) => s.map((v) => place[v]).sort((a, b) => a - b))
+    .sort((a, b) => a.length - b.length || compare(a, b))
+    .map((s) => s.map((i) => c.variables[byName[i]]));
 }
 
-function cmpArrays(a: string[], b: string[]): number {
-  for (let i = 0; i < Math.min(a.length, b.length); i++) {
-    const c = a[i].localeCompare(b[i]);
-    if (c) return c;
-  }
-  return a.length - b.length;
-}
-
-function solutions(c: CompiledFaultTree, f: number, opts: CutSetOptions): string[][] {
-  const z = new Zdd(c.variables.length);
-  const fam = c.bdd.minimalSolutions(f, z, opts.maxOrder ?? Infinity);
-  return sortSets(z.sets(fam, opts.maxSets ?? Infinity), c);
+function solutions(c: CompiledFaultTree, f: number, opts: CutSetOptions, kind: "cut" | "path"): string[][] {
+  return withinTheStack(() => {
+    const z = new Zdd(c.variables.length);
+    const fam = c.bdd.minimalSolutions(f, z, opts.maxOrder ?? Infinity);
+    const count = z.count(fam);
+    if (opts.maxSets === undefined && count > MOST_SETS)
+      throw new FTError(`The fault tree has ${count.toLocaleString("en")} minimal ${kind} sets, too many to list`);
+    return sortSets(z.sets(fam, opts.maxSets ?? Infinity), c);
+  });
 }
 
 /**
  * Minimal cut sets of the top event, as arrays of basic event ids, smallest first
  * (ties ordered by event names). Computed with Rauzy's BDD → ZDD algorithm, so large trees with
- * many cut sets are handled symbolically and only the returned sets are enumerated.
+ * many cut sets are handled symbolically and only the returned sets are enumerated. Without
+ * `maxSets`, a tree with more than a million of them is refused.
  * For non-coherent trees (NOT, XOR) this is the coherent approximation: negated events are dropped.
  */
 export function minimalCutSets(net: Net | CompiledFaultTree, opts: CutSetOptions = {}): string[][] {
   const c = "bdd" in net ? net : compileFaultTree(net);
-  return solutions(c, c.root, opts);
+  return solutions(c, c.root, opts, "cut");
+}
+
+/**
+ * Do more failures never undo the top event? Trees without NOT and XOR gates are always coherent. For
+ * the others the cut sets say only which events must occur, not which must not.
+ */
+export function isCoherent(c: CompiledFaultTree): boolean {
+  return withinTheStack(() => c.bdd.monotone(c.root) === c.root);
 }
 
 /**
@@ -109,7 +142,7 @@ export function minimalPathSets(net: Net | CompiledFaultTree, opts: CutSetOption
   const c = "bdd" in net ? net : compileFaultTree(net);
   // A non-coherent top event must not be dualised directly: for A ∧ ¬B the dual A ∨ ¬B is true
   // with every event working, which would give the empty path set although {A} is needed.
-  return solutions(c, c.bdd.dual(c.bdd.monotone(c.root)), opts);
+  return solutions(c, withinTheStack(() => c.bdd.dual(c.bdd.monotone(c.root))), opts, "path");
 }
 
 /** Options for probability analyses. */
@@ -142,9 +175,14 @@ export interface TopEventResult {
   standardError?: number;
   /** Rare-event approximation: Σ over minimal cut sets of Π p. */
   rareEvent: number;
-  /** Min-cut upper bound: 1 − Π over minimal cut sets of (1 − Π p). */
-  minCutUpperBound: number;
+  /** Min-cut upper bound: 1 − Π over minimal cut sets of (1 − Π p); null with more than a million cut sets. */
+  minCutUpperBound: number | null;
+  /** Number of minimal cut sets. */
+  cutSetCount: number;
+  /** The minimal cut sets, smallest first, at most 10,000 of them. */
   minimalCutSets: string[][];
+  /** False when NOT or XOR gates ask for events that do not occur, which the cut sets leave out (see {@link isCoherent}). */
+  coherent: boolean;
   /** Number of BDD nodes of the top event. */
   bddSize: number;
   dynamic: boolean;
@@ -160,15 +198,21 @@ function useMonteCarlo(c: CompiledFaultTree, opts: ProbabilityOptions): boolean 
   return false;
 }
 
-function approximations(sets: string[][], c: CompiledFaultTree, p: number[]) {
-  let rare = 0;
-  let notMcub = 1;
-  for (const s of sets) {
-    const q = s.reduce((a, id) => a * p[c.index.get(id)!], 1);
-    rare += q;
-    notMcub *= 1 - q;
-  }
-  return { rareEvent: rare, minCutUpperBound: 1 - notMcub };
+/** The number of cut sets and the two approximations of the top event probability, without a list of the sets. */
+function overCutSets(c: CompiledFaultTree, p: number[]) {
+  return withinTheStack(() => {
+    const z = new Zdd(c.variables.length);
+    const fam = c.bdd.minimalSolutions(c.root, z);
+    const cutSetCount = z.count(fam);
+    let bound: number | null = null;
+    if (cutSetCount <= MOST_SETS) {
+      // In logarithms: 1 − (1 − q) has lost most of its digits when q is small.
+      let none = 0;
+      z.each(fam, (v) => p[v], (q) => (none += Math.log1p(-q)));
+      bound = -Math.expm1(none);
+    }
+    return { cutSetCount, rareEvent: z.weigh(fam, (v) => p[v]), minCutUpperBound: bound, sets: (most: number) => sortSets(z.sets(fam, most), c) };
+  });
 }
 
 /**
@@ -186,9 +230,8 @@ export function topEventProbability(net: Net | CompiledFaultTree, opts: Probabil
 export function topEventAnalysis(net: Net | CompiledFaultTree, opts: ProbabilityOptions = {}): TopEventResult {
   const c = "bdd" in net ? net : compileFaultTree(net);
   const p = probVector(c, opts.time);
-  const sets = minimalCutSets(c);
-  const approx = approximations(sets, c, p);
-  const base = { ...approx, minimalCutSets: sets, bddSize: c.bdd.size(c.root), dynamic: c.model.dynamic };
+  const { sets, ...numbers } = overCutSets(c, p);
+  const base = { ...numbers, minimalCutSets: sets(MOST_LISTED), coherent: isCoherent(c), bddSize: c.bdd.size(c.root), dynamic: c.model.dynamic };
   if (useMonteCarlo(c, opts)) {
     const r = simulateModel(c.model, [opts.time!], opts);
     return { ...base, probability: r.probability[0], standardError: r.standardError[0], method: "monteCarlo" };
@@ -199,13 +242,13 @@ export function topEventAnalysis(net: Net | CompiledFaultTree, opts: Probability
 /** Rare-event approximation of the top event probability: Σ_cutsets Π p. */
 export function rareEventApproximation(net: Net | CompiledFaultTree, opts: { time?: number } = {}): number {
   const c = "bdd" in net ? net : compileFaultTree(net);
-  return approximations(minimalCutSets(c), c, probVector(c, opts.time)).rareEvent;
+  return overCutSets(c, probVector(c, opts.time)).rareEvent;
 }
 
-/** Min-cut upper bound of the top event probability: 1 − Π_cutsets (1 − Π p). */
-export function minCutUpperBound(net: Net | CompiledFaultTree, opts: { time?: number } = {}): number {
+/** Min-cut upper bound of the top event probability: 1 − Π_cutsets (1 − Π p); null with more than a million cut sets. */
+export function minCutUpperBound(net: Net | CompiledFaultTree, opts: { time?: number } = {}): number | null {
   const c = "bdd" in net ? net : compileFaultTree(net);
-  return approximations(minimalCutSets(c), c, probVector(c, opts.time)).minCutUpperBound;
+  return overCutSets(c, probVector(c, opts.time)).minCutUpperBound;
 }
 
 /** Importance measures of one basic event. Q = top event probability, Q_i=1 / Q_i=0 = with p_i set to 1 / 0. */

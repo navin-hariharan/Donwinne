@@ -1,15 +1,13 @@
-// Verification of ambient systems (Konios 2015, ch. 7) in the editor: building the state space the
-// CTL checker works on, under the semantics the user picks, and replaying witnesses,
-// counterexamples and paths in the token game.
+// Verification of ambient systems (Konios 2015, ch. 7) in the editor: the semantics to pick from, the
+// names that formulas and queries use, and replaying witnesses, counterexamples and paths in the
+// token game.
 
-import { Net, enabledBindings, fire, isAmbient, showValue } from "@pns/core";
-import { PTNet, TraceStep, TransitionSystem, buildTransitionSystem, toPTNet, transitionSystemFromStepGraph } from "@pns/analysis";
-import { Step, asAmbient, concurrentReachabilityGraphAsync } from "@pns/apn";
+import { Binding, Net, enabledBindings, fire, isAmbient, showBinding, showValue } from "@pns/core";
+import { PTNet, TraceStep, toPTNet } from "@pns/analysis";
+import { Step, asAmbient } from "@pns/apn";
 import { SimStep, compiled, startSimulation, toast, useStore } from "./store";
 import { replaySteps } from "./ambient";
-
-/** How the state space is built: firing one transition at a time, or (ambient nets) by steps. */
-export type CtlSemantics = "interleaving" | "steps" | "maximal" | "colourBlind";
+import type { CtlSemantics } from "./jobs";
 
 export const SEMANTICS_LABEL: Record<CtlSemantics, string> = {
   maximal: "Maximal steps",
@@ -72,39 +70,34 @@ export function transitionChoices(net: Net): string[] {
   return out;
 }
 
+const noBlanks = (text: string) => text.replace(/\s+/g, "");
+
 /**
- * Build the transition system for model checking. Ambient nets can use their concurrent
- * reachability graph (all steps, or maximal steps only); other nets the interleaving graph.
+ * The names in a list, separated by blanks, commas or semicolons. Names can contain those as well,
+ * e.g. q[1,a] or t<x=1, y=a>: a known name is taken as a whole, and so is what brackets enclose.
  */
-export async function buildSystem(
-  net: Net,
-  semantics: CtlSemantics,
-  opts: { maxStates: number; signal: AbortSignal; onProgress?: (states: number) => void },
-): Promise<TransitionSystem> {
-  if (semantics === "interleaving" || semantics === "colourBlind") {
-    // Let the dialog paint its progress line before the synchronous exploration.
-    await new Promise((r) => setTimeout(r, 30));
-    return buildTransitionSystem(net, {
-      maxStates: opts.maxStates,
-      signal: opts.signal,
-      projection: semantics === "colourBlind" ? "colourBlind" : "coloured",
-    });
+export function readNames(text: string, known: readonly string[]): string[] {
+  const longestFirst = [...known].sort((a, b) => b.length - a.length);
+  const written = new Map(known.map((n) => [noBlanks(n), n]));
+  const ends = (i: number) => i >= text.length || /[\s,;]/.test(text[i]);
+  const out: string[] = [];
+  for (let i = 0; i < text.length; ) {
+    if (ends(i)) {
+      i++;
+      continue;
+    }
+    const name = longestFirst.find((n) => text.startsWith(n, i) && ends(i + n.length));
+    let to = i + (name?.length ?? 0);
+    if (!name)
+      for (let depth = 0; to < text.length && (depth > 0 || !ends(to)); to++) {
+        if ("[(<".includes(text[to])) depth++;
+        else if ("])>".includes(text[to])) depth--;
+      }
+    const part = text.slice(i, to);
+    out.push(name ?? written.get(noBlanks(part)) ?? part);
+    i = to;
   }
-  const g = await concurrentReachabilityGraphAsync(net, {
-    maximalOnly: semantics === "maximal",
-    maxStates: opts.maxStates,
-    maxEdges: opts.maxStates * 40,
-    maxStepsPerState: 2000,
-    signal: opts.signal,
-    yieldEvery: 40,
-    onProgress: (s) => opts.onProgress?.(s),
-  });
-  if (opts.signal.aborted) {
-    const e = new Error("Stopped");
-    e.name = "AbortError";
-    throw e;
-  }
-  return transitionSystemFromStepGraph(net, g);
+  return out;
 }
 
 /** The value of the binding text of an unfolded transition, e.g. "x=b" gives the colour b. */
@@ -112,7 +105,7 @@ function bindingParts(text: string | undefined): Map<string, string> {
   const m = new Map<string, string>();
   for (const part of (text ?? "").split(/,\s*(?=[A-Za-z_][\w]*=)/)) {
     const i = part.indexOf("=");
-    if (i > 0) m.set(part.slice(0, i).trim(), part.slice(i + 1).trim().replace(/\s+/g, ""));
+    if (i > 0) m.set(part.slice(0, i).trim(), noBlanks(part.slice(i + 1)));
   }
   return m;
 }
@@ -134,7 +127,7 @@ export function replayTrace(steps: readonly TraceStep[]): boolean {
         if (!t) return failed(ref.name);
         const parts = bindingParts(ref.colour);
         const want = (t.modeVariable && parts.get(t.modeVariable)) ?? [...parts.values()][0];
-        const c = t.modes.find((v) => showValue(v).replace(/\s+/g, "") === want) ?? (t.modes.length === 1 ? t.modes[0] : undefined);
+        const c = t.modes.find((v) => noBlanks(showValue(v)) === want) ?? (t.modes.length === 1 ? t.modes[0] : undefined);
         if (c === undefined && !ref.colour) {
           toast("A colour-blind trace does not say which colour (user) moved, so it cannot be replayed. Check with a coloured semantics to get a replayable trace.", "error");
           return false;
@@ -147,6 +140,7 @@ export function replayTrace(steps: readonly TraceStep[]): boolean {
     useStore.setState({ dialog: null });
     return replaySteps(out) === out.length;
   }
+  if (!replayable(net)) return false;
   useStore.setState({ dialog: null });
   if (useStore.getState().mode !== "simulate") startSimulation();
   const s = useStore.getState();
@@ -157,9 +151,11 @@ export function replayTrace(steps: readonly TraceStep[]): boolean {
   for (const st of steps) {
     const ref = st.transitions[0];
     const t = cn.transitions.find((x) => x.id === ref?.elementIds[0]) ?? cn.transitions.find((x) => x.name === (ref?.baseName ?? ref?.name));
-    const parts = bindingParts(ref?.colour);
     const bs = t ? enabledBindings(cn, t.index, M).bindings : [];
-    const b = bs.find((x) => Object.entries(x).every(([k, v]) => !parts.has(k) || parts.get(k) === showValue(v as never).replace(/\s+/g, ""))) ?? bs[0];
+    const parts = bindingParts(ref?.colour);
+    const same = (x: Binding) => noBlanks(showBinding(x)) === noBlanks(`<${ref.colour}>`) || (parts.size === Object.keys(x).length && Object.entries(x).every(([k, v]) => parts.get(k) === noBlanks(showValue(v))));
+    // Without colours in the trace, only a transition that can fire in one way is sure to be the right firing.
+    const b = ref?.colour ? bs.find(same) : bs.length === 1 ? bs[0] : undefined;
     if (!t || !b) {
       useStore.setState({ sim, simIndex: sim.length - 1, trailFrom: 0 });
       return failed(ref?.name ?? "?");
@@ -169,6 +165,13 @@ export function replayTrace(steps: readonly TraceStep[]): boolean {
   }
   useStore.setState({ sim, simIndex: sim.length - 1, trailFrom: 0, panel: "simulation" });
   return true;
+}
+
+/** Whether a way through the reachability graph can be replayed in the token game; if not, says why. */
+export function replayable(net: Net): boolean {
+  if (net.netClass !== "timed") return true;
+  toast("The reachability graph leaves out the firing intervals, which may not allow this way");
+  return false;
 }
 
 function failed(name: string): false {

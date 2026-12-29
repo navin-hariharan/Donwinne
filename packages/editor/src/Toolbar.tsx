@@ -23,6 +23,7 @@ import {
   setNetClass,
   setTool,
   simGoto,
+  stepNumber,
   startSimulation,
   stopSimulation,
   undo,
@@ -32,6 +33,7 @@ import {
 import { stepRandom } from "./simulation";
 import { cmdConstructTapn, fireMaximalStep, openAmbientDialog, useAmbient } from "./ambient";
 import { propsDocked, useScreenClass } from "./responsive";
+import { analyseTree } from "./runs";
 import { openDocs } from "./docs/DocsDialog";
 
 export const ARC_KIND_INFO: Record<ArcKind, { label: string; help: string; key: string }> = {
@@ -751,7 +753,13 @@ export function TopBar() {
         </div>
       )}
       {ft && (
-        <button className="primary small" onClick={() => useStore.setState((s) => ({ panel: "faultTree", bottomOpen: true, ftRunRequest: s.ftRunRequest + 1 }))}>
+        <button
+          className="primary small"
+          onClick={() => {
+            useStore.setState({ panel: "faultTree", bottomOpen: true });
+            void analyseTree();
+          }}
+        >
           Analyse <span className="seg-label">tree</span>
         </button>
       )}
@@ -806,8 +814,8 @@ export function SimControls() {
         <Icon name="forward" />
       </button>
       <span className="sim-step mono" aria-live="polite" title="Firings so far, and in the history ahead" data-testid="sim-step">
-        Step {simIndex}
-        {sim.length - 1 > simIndex && <span className="muted"> of {sim.length - 1}</span>}
+        Step {stepNumber(sim, simIndex)}
+        {sim.length - 1 > simIndex && <span className="muted"> of {stepNumber(sim, sim.length - 1)}</span>}
       </span>
       <button className="icon" title={ambient ? "Fire a random enabled step (R)" : "Fire a random enabled transition (R)"} aria-label="Fire random" onClick={() => stepRandom()}>
         <Icon name="dice" />

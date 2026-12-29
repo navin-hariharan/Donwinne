@@ -1,136 +1,111 @@
 // SBML Level 2 Version 4, or Version 3 on request (https://sbml.org): one compartment; places become species, constants
 // parameters, transitions reactions (input places reactants, output places products, read and modifier
 // arcs modifiers). Rates become kinetic laws in MathML; MassAction(k) expands to k * P1^w1 * P2^w2 ...
-// over the normal and read input arcs, as in the simulator.
+// over the normal and read input arcs, and in stochastic transitions to k times the number of ways to
+// pick the tokens, as in the simulator.
+//
+// A reaction runs at the speed of its law whatever its reactants hold. So a law says when it is 0: if
+// tokens are missing, a read, inhibitor or equal arc is not satisfied or a capacity is reached. What
+// follows from the rate itself, such as k * P for an empty place P, is not said again. Nets without
+// rates have no laws and so no place to say this.
+//
 // Hybrid nets lose the discrete/continuous distinction (SBML has none). Fixed places become boundary
 // species (no reaction changes them). User functions become function definitions when their bodies
 // only use their parameters, else they are expanded in place. Observers of quantitative nets become
 // non-constant parameters with assignment rules; a transition name in a transition observer stands
 // for that reaction's kinetic law.
 
-import { Expr, Net, UserFunction, identifiers, inlineFunctions, timeBase } from "@pns/core";
-import { ExportError, Names, arcsOf, assignNames, evalNumber, parseExpr, requireArcKinds, requireClass, sanitize, userFunctions, weightOf } from "./text-common";
-import { XmlEl, el, renderXml, textEl } from "./xml";
+import { Expr, Net, UserFunction, calls, identifiers, inlineFunctions, timeBase } from "@pns/core";
+import { PlainNet, PlainTransition, plainNet } from "./plain-net";
+import { CHOICE, CHOOSE, Formulas, Range, Scope, choice, chosen, every, markingRanges, meanings, named, number, op } from "./plain-rates";
+import { ExportError, Warn, firingOf, numberEvaluator, parseExpr, requireArcKinds, requireClass, sanitize, userFunctions } from "./text-common";
+import { XmlEl, decimal, el, renderXml, textEl } from "./xml";
 
 const MATHML = "http://www.w3.org/1998/Math/MathML";
 
-interface MathCtx {
-  names: Names;
-  /** Mass-action factors: one (place, weight) per normal or read input arc, as the simulator counts them. */
-  consumed: [string, number][];
-  /** Function parameters in scope (inside a function definition). */
-  bound?: Set<string>;
-  /** User functions written as function definitions (called with <ci>). */
-  defined: Map<string, UserFunction>;
-  /** Transition observers: transition name -> its kinetic law. */
-  laws?: Map<string, XmlEl>;
-}
+const NO_UNIT = "dimensionless";
+
+/**
+ * A file that names no units means moles, seconds and litres, and COPASI then reads 100 tokens as 6e25
+ * particles. Tokens are items; COPASI takes that as a sign that the laws count the ways to pick the
+ * tokens, and does not correct them once more. The amounts in a continuous net are plain numbers, and
+ * so are times and volumes in every net.
+ */
+const unitDefinitions = (token: string) =>
+  el("listOfUnitDefinitions", {}, [["substance", token], ["time", NO_UNIT], ["volume", NO_UNIT]].map(([id, kind]) => el("unitDefinition", { id }, [el("listOfUnits", {}, [el("unit", { kind })])])));
 
 /** SBML Level 2, Version 4 (the default) or 3; the model uses nothing that differs between them. */
 export interface SbmlOptions {
   version?: 3 | 4;
+  warn?: Warn;
 }
 
-export function exportSbml(net: Net, opts: SbmlOptions = {}): string {
-  const version = opts.version ?? 4;
-  requireClass(net, "SBML", ["pt", "xpt", "stochastic", "continuous", "hybrid"]);
-  requireArcKinds(net, "SBML", ["normal", "read", "modifier"]);
-  const odd = net.transitions.find((t) => !t.coarse && t.kind && t.kind !== "stochastic" && t.kind !== "continuous");
-  if (odd) throw new ExportError(`SBML reactions have kinetic laws only; the ${odd.kind} transition "${odd.name}" cannot be exported.`);
+export function exportSbml(net: Net, { version = 4, warn = () => {} }: SbmlOptions = {}): string {
+  requireClass(net, "SBML");
+  const base = timeBase(net.netClass);
+  requireArcKinds(net, "SBML", base ? ["normal", "read", "inhibitor", "equal", "modifier"] : ["normal", "read", "modifier"]);
   // "compartment" is the id of the model's one compartment; SBML ids must be unique.
-  const names = assignNames(net, undefined, new Set(["compartment"]));
-  const quantitative = !!timeBase(net.netClass);
+  const plain = plainNet(net, { reserved: new Set(["compartment"]), real: base === "continuous" || base === "hybrid" });
+  for (const { transition: t } of plain.transitions) {
+    const { kind } = firingOf(net, t);
+    if (base && base !== "continuous" && kind !== "stochastic" && kind !== "continuous")
+      throw new ExportError(`SBML reactions have kinetic laws only; the ${kind} transition "${t.name}" cannot be exported.`);
+  }
+  const { names, places } = plain;
+  const evaluate = numberEvaluator(net);
+  const constants = net.declarations.constants.map((c) => ({ id: names.constant.get(c.name)!, name: c.name, value: evaluate(c.value, `The constant "${c.name}"`) }));
+  const math = base ? new Laws(net, plain, constants) : undefined;
+  if (base === "hybrid") warn("SBML does not tell discrete places and transitions from continuous ones.");
+  if (!base && places.some((p) => p.capacity !== Infinity)) warn("SBML has no capacities, so the file only holds the net without them.");
+  if (!base && plain.transitions.some((t) => t.read.size)) warn("SBML has no read arcs. Their places are modifiers in the file, which does not say how many tokens have to be there.");
 
-  // Function definitions need closed bodies (only parameters) without Snoopy rate functions.
-  const fns = userFunctions(net);
-  const closed = [...fns.values()].every(
-    (f) => [...identifiers(f.body)].every((id) => f.params.includes(id)) && !/\bMassAction\s*\(/.test(printableBody(net, f.name)),
-  );
-  const defined = closed ? fns : new Map<string, UserFunction>();
-  const prepare = (src: string, what: string): Expr => {
-    const e = parseExpr(src, what);
-    if (closed) return e;
-    try {
-      return inlineFunctions(e, fns);
-    } catch (err) {
-      throw new ExportError(`${what} "${src}": ${(err as Error).message}`);
-    }
-  };
-
-  const species = names.places.map((p) => {
-    const id = names.place.get(p.id)!;
-    return el("species", {
-      id,
-      name: p.name || id,
-      compartment: "compartment",
-      initialAmount: String(evalNumber(net, p.marking, `The marking of "${p.name}"`)),
-      hasOnlySubstanceUnits: "true",
-      boundaryCondition: p.fixed ? "true" : undefined,
-    });
-  });
-  const params = net.declarations.constants.map((c) =>
-    el("parameter", { id: names.constant.get(c.name)!, name: c.name, value: String(evalNumber(net, c.value, `The constant "${c.name}"`)), constant: "true" }),
-  );
-  const functionDefs = [...defined.values()].map((f) =>
-    el("functionDefinition", { id: f.name }, [
-      el("math", { xmlns: MATHML }, [
-        el("lambda", {}, [
-          ...f.params.map((p) => el("bvar", {}, [textEl("ci", ` ${p} `)])),
-          toMathml(f.body, { names, consumed: [], bound: new Set(f.params), defined }),
-        ]),
-      ]),
-    ]),
-  );
-  const arcs = arcsOf(net, names, { modifiers: true });
-  const laws = new Map<string, XmlEl>();
-  const reactions = names.transitions.map((t) => {
-    const { pre, post } = arcs.get(t.id)!;
-    const ref = (place: string, a: (typeof pre)[number]["arc"]) =>
-      el("speciesReference", { species: place, stoichiometry: String(evalNumber(net, weightOf(a), `The weight of an arc of "${t.name}"`)) });
-    const reactants = pre.filter((e) => e.arc.kind === "normal");
-    const modifiers = [...new Set(pre.filter((e) => e.arc.kind === "read" || e.arc.kind === "modifier").map((e) => e.place))];
-    const consumed: [string, number][] = pre
-      .filter((e) => e.arc.kind === "normal" || e.arc.kind === "read")
-      .map((e) => [e.place, evalNumber(net, weightOf(e.arc), "An arc weight")]);
-    let law: XmlEl | undefined;
-    if (quantitative) {
-      const rate = prepare(t.rate?.trim() || "MassAction(1)", `The rate of "${t.name}"`);
-      const math = toMathml(rate, { names, consumed, defined });
-      if (t.name) laws.set(t.name, math);
-      law = el("kineticLaw", {}, [el("math", { xmlns: MATHML }, [math])]);
-    }
-    return el("reaction", { id: names.transition.get(t.id)!, name: t.name || names.transition.get(t.id)!, reversible: "false" }, [
-      reactants.length > 0 && el("listOfReactants", {}, reactants.map((e) => ref(e.place, e.arc))),
-      post.length > 0 && el("listOfProducts", {}, post.map((e) => ref(e.place, e.arc))),
-      modifiers.length > 0 && el("listOfModifiers", {}, modifiers.map((p) => el("modifierSpeciesReference", { species: p }))),
-      law,
+  const drawn = new Map<string, Set<string>>();
+  for (const a of net.arcs) if (a.kind === "modifier" && names.place.has(a.source)) drawn.set(a.target, (drawn.get(a.target) ?? new Set()).add(names.place.get(a.source)!));
+  const isPlace = new Set(places.map((p) => p.name));
+  const reactions = plain.transitions.map((t) => {
+    const law = math?.law(t);
+    const refs = (m: Map<string, number>) => [...m].map(([species, n]) => el("speciesReference", { species, stoichiometry: n }));
+    // Every species in a law has to be in one of the lists.
+    const others = law ? [...identifiers(law)].filter((p) => isPlace.has(p) && !t.take.has(p) && !t.give.has(p)) : [];
+    const modifiers = [...new Set([...t.read.keys(), ...(drawn.get(t.transition.id) ?? []), ...others])];
+    return el("reaction", { id: t.name, name: t.transition.name || t.name, reversible: "false" }, [
+      t.take.size > 0 && el("listOfReactants", {}, refs(t.take)),
+      t.give.size > 0 && el("listOfProducts", {}, refs(t.give)),
+      modifiers.length > 0 && el("listOfModifiers", {}, modifiers.map((species) => el("modifierSpeciesReference", { species }))),
+      law && el("kineticLaw", {}, [mathEl(mathml(law))]),
     ]);
   });
-
   // Observers: assignment rules (quantitative nets only; otherwise there is nothing to observe).
-  const taken = new Set([...names.place.values(), ...names.transition.values(), ...names.constant.values(), "compartment"]);
-  const observerParams: XmlEl[] = [];
-  const rules: XmlEl[] = [];
-  if (quantitative)
-    for (const o of net.declarations.observers ?? []) {
-      let id = sanitize(o.name, "observer");
-      while (taken.has(id)) id += "_";
-      taken.add(id);
-      const e = prepare(o.expression, `The observer "${o.name}"`);
-      const ctx: MathCtx =
-        o.kind === "transition" ? { names, consumed: [], defined, laws } : { names, consumed: [], defined };
-      observerParams.push(el("parameter", { id, name: o.name, constant: "false" }));
-      rules.push(el("assignmentRule", { variable: id }, [el("math", { xmlns: MATHML }, [toMathml(e, ctx)])]));
-    }
+  const observers = math ? (net.declarations.observers ?? []).map((o) => ({ id: names.fresh(sanitize(o.name, "observer")), name: o.name, value: math.observer(o.expression, o.name, o.kind === "transition") })) : [];
 
-  const id = sanitize(net.name, "model");
+  const species = names.places.map((p, i) =>
+    el("species", {
+      id: places[i].name,
+      name: p.name || places[i].name,
+      compartment: "compartment",
+      initialAmount: places[i].marking,
+      hasOnlySubstanceUnits: "true",
+      boundaryCondition: places[i].fixed ? "true" : undefined,
+    }),
+  );
+  // Where tokens are items, a constant may be anything, for example a rate per pair of tokens.
+  const units = base === "continuous" ? NO_UNIT : undefined;
+  const parameters = [
+    ...constants.map(({ id, name, value }) => el("parameter", { id, name, value, units, constant: "true" })),
+    ...observers.map(({ id, name }) => el("parameter", { id, name, units, constant: "false" })),
+  ];
+  const rules = observers.map((o) => el("assignmentRule", { variable: o.id }, [mathEl(mathml(o.value))]));
+  const definitions = (math?.definitions ?? []).map((f) =>
+    el("functionDefinition", { id: f.id }, [mathEl(el("lambda", {}, [...f.params.map((p) => el("bvar", {}, [textEl("ci", ` ${p} `)])), mathml(f.body)]))]),
+  );
   return renderXml(
     el("sbml", { xmlns: `http://www.sbml.org/sbml/level2/version${version}`, level: "2", version: String(version) }, [
-      el("model", { id, name: net.name }, [
-        functionDefs.length > 0 && el("listOfFunctionDefinitions", {}, functionDefs),
+      el("model", { id: names.fresh(sanitize(net.name, "model")), name: net.name }, [
+        definitions.length > 0 && el("listOfFunctionDefinitions", {}, definitions),
+        unitDefinitions(base === "continuous" ? NO_UNIT : "item"),
         el("listOfCompartments", {}, [el("compartment", { id: "compartment", size: "1" })]),
         species.length > 0 && el("listOfSpecies", {}, species),
-        params.length + observerParams.length > 0 && el("listOfParameters", {}, [...params, ...observerParams]),
+        parameters.length > 0 && el("listOfParameters", {}, parameters),
         rules.length > 0 && el("listOfRules", {}, rules),
         reactions.length > 0 && el("listOfReactions", {}, reactions),
       ]),
@@ -138,35 +113,19 @@ export function exportSbml(net: Net, opts: SbmlOptions = {}): string {
   );
 }
 
-function printableBody(net: Net, name: string): string {
-  return net.declarations.functions?.find((f) => f.name === name)?.body ?? "";
-}
+// ---------------------------------------------------------------------------------------------
+// Rates
 
-const BIN: Record<string, string> = {
-  "+": "plus",
-  "-": "minus",
-  "*": "times",
-  "/": "divide",
-  "^": "power",
-  "%": "rem",
-  "=": "eq",
-  "<>": "neq",
-  "<": "lt",
-  "<=": "leq",
-  ">": "gt",
-  ">=": "geq",
-  and: "and",
-  or: "or",
-};
-const FUN: Record<string, string> = {
+/** The functions of MathML that SBML allows, under our names. SBML has no remainder, minimum and maximum. */
+const MATH_FUNCTIONS: Record<string, string> = {
   abs: "abs",
   exp: "exp",
-  log: "ln",
   ln: "ln",
+  log10: "log",
+  log2: "log",
   sqrt: "root",
   floor: "floor",
   ceil: "ceiling",
-  pow: "power",
   sin: "sin",
   cos: "cos",
   tan: "tan",
@@ -178,51 +137,191 @@ const FUN: Record<string, string> = {
   tanh: "tanh",
 };
 
-function apply(op: string, args: XmlEl[]): XmlEl {
-  return el("apply", {}, [el(op), ...args]);
+/** Set before the name of a function definition, which can be the same as that of a built-in function. */
+const DEFINED = "=";
+
+/** The kinetic laws of a net, and what else its file says in formulas. */
+class Laws {
+  /** User functions that can be defined for themselves, each after those that it calls. */
+  readonly definitions: { id: string; params: string[]; body: Expr }[] = [];
+  private readonly functions: Map<string, UserFunction>;
+  /** The functions that have to be written out. */
+  private readonly open: Map<string, UserFunction>;
+  private readonly defined = new Map<string, string>();
+  private readonly meaning: Map<string, string>;
+  private readonly formulas: Formulas;
+  private readonly ranges: Map<string, Range>;
+  private readonly laws = new Map<string, Expr>();
+  /** Places that only hold whole tokens. */
+  private readonly wholes: Set<string>;
+  private readonly capacities: Map<string, number>;
+
+  constructor(
+    private readonly net: Net,
+    { names, places, transitions }: PlainNet,
+    constants: { id: string; name: string; value: number }[],
+  ) {
+    this.meaning = meanings(net, names);
+    // Nothing stops a continuous transition at a capacity, here as in the simulator.
+    const base = timeBase(net.netClass);
+    this.ranges = markingRanges({ names, places, transitions }, (p) => (base === "stochastic" ? p.capacity : Infinity));
+    for (const c of constants) this.ranges.set(c.id, [c.value, c.value]);
+    this.wholes = new Set(places.filter((p) => !p.continuous).map((p) => p.name));
+    const wholes = new Set([...this.wholes, ...constants.filter((c) => Number.isInteger(c.value)).map((c) => c.id)]);
+    this.formulas = new Formulas({ format: "SBML", functions: new Set(Object.keys(MATH_FUNCTIONS)), ranges: this.ranges, wholes, defined: this.defined });
+    this.capacities = new Map(places.filter((p) => p.capacity !== Infinity && !p.fixed).map((p) => [p.name, p.capacity]));
+    this.functions = userFunctions(net);
+    this.define((name) => names.fresh(sanitize(name, "f")));
+    this.open = new Map([...this.functions].filter(([name]) => !this.defined.has(name)));
+  }
+
+  /** Finds the functions whose bodies only use their parameters and functions of this kind. */
+  private define(id: (name: string) => string): void {
+    const seen = new Set<string>();
+    const visit = (f: UserFunction): boolean => {
+      if (seen.has(f.name)) return this.defined.has(f.name);
+      seen.add(f.name); // A function that calls itself is found here again, and cannot be defined.
+      if (![...identifiers(f.body)].every((name) => f.params.includes(name))) return false;
+      for (const c of calls(f.body)) {
+        const other = this.functions.get(c.name);
+        if (other && (!visit(other) || c.args.length !== other.params.length)) return false;
+      }
+      const params = f.params.map((p) => sanitize(p, "x"));
+      if (new Set(params).size < params.length) return false;
+      try {
+        const body = this.formulas.number(f.body, { what: `The function "${f.name}"`, names: new Map(f.params.map((p, i) => [p, params[i]])) });
+        const name = id(f.name);
+        this.definitions.push({ id: name, params, body });
+        this.defined.set(f.name, DEFINED + name);
+        return true;
+      } catch (e) {
+        if (e instanceof ExportError) return false; // Reported where the function is used.
+        throw e;
+      }
+    };
+    this.functions.forEach(visit);
+  }
+
+  /** An expression with the calls of defined functions, and written out in full to judge its values. */
+  private formula(src: string, scope: Scope): { kept: Expr; full: Expr } {
+    const e = parseExpr(src, scope.what);
+    const inline = (functions: Map<string, UserFunction>) => {
+      try {
+        return this.formulas.number(inlineFunctions(e, functions), scope);
+      } catch (err) {
+        if (err instanceof ExportError) throw err;
+        throw new ExportError(`${scope.what} "${src}": ${(err as Error).message}`);
+      }
+    };
+    const kept = inline(this.open);
+    return { kept, full: this.defined.size ? inline(this.functions) : kept };
+  }
+
+  law(t: PlainTransition): Expr {
+    const { name } = t.transition;
+    const { kind, rate } = firingOf(this.net, t.transition);
+    const continuous = timeBase(this.net.netClass) === "continuous" || kind === "continuous";
+    const { kept, full } = this.formula(rate || "MassAction(1)", { what: `The rate of "${name}"`, names: this.meaning, transition: t, continuous });
+    const conditions = continuous ? this.whileRunning(t, full) : this.toFire(t, full);
+    if (this.formulas.range(full)[0] < 0) conditions.push(op(">", kept, number(0)));
+    const law = conditions.length ? choice(every(conditions), kept, number(0)) : kept;
+    if (name) this.laws.set(name, law);
+    return law;
+  }
+
+  observer(src: string, name: string, ofTransitions: boolean): Expr {
+    return this.formula(src, { what: `The observer "${name}"`, names: ofTransitions ? new Map<string, string | Expr>([...this.meaning, ...this.laws]) : this.meaning }).kept;
+  }
+
+  /** What has to be true for a discrete transition to fire, and does not follow from its rate. */
+  private toFire(t: PlainTransition, rate: Expr): Expr[] {
+    const out = this.tests(t, t.need, rate);
+    for (const [p, given] of t.give) {
+      const [capacity, change] = [this.capacities.get(p), given - (t.take.get(p) ?? 0)];
+      if (capacity !== undefined && change > 0) out.push(op("<=", named(p), number(capacity - change)));
+    }
+    return out;
+  }
+
+  /** What has to be true for a continuous transition to run, and does not follow from its rate. */
+  private whileRunning(t: PlainTransition, rate: Expr): Expr[] {
+    // It takes from a continuous place as long as there is anything.
+    const out = [...t.take.keys()].filter((p) => !this.wholes.has(p) && this.ranges.get(p)![0] <= 0 && !this.isZero(rate, p, 0)).map((p) => op(">", named(p), number(0)));
+    const asked = new Map(t.read);
+    for (const [p, n] of t.take) if (this.wholes.has(p)) asked.set(p, Math.max(n, asked.get(p) ?? 0));
+    return [...out, ...this.tests(t, asked, rate)];
+  }
+
+  /** The tests of places that can fail: `asked` tokens have to be there, or fewer than inhibitor arcs and exactly what equal arcs say. */
+  private tests(t: PlainTransition, asked: Map<string, number>, rate: Expr): Expr[] {
+    const out: Expr[] = [];
+    const add = (condition: Expr) => this.formulas.certain(condition) !== true && out.push(condition);
+    for (const p of new Set([...asked.keys(), ...t.below.keys()])) {
+      const [n, below, equal] = [asked.get(p) ?? 0, t.below.get(p), t.equal.get(p)];
+      if (equal !== undefined) add(op("=", named(p), number(equal)));
+      if (n > (equal ?? 0) && !(this.wholes.has(p) && this.isZero(rate, p, n - 1))) add(op(">=", named(p), number(n)));
+      if (below !== undefined && below <= (equal ?? Infinity)) add(op("<", named(p), number(below)));
+    }
+    return out;
+  }
+
+  /** The rate is 0 as long as a place holds no more than `most` tokens. */
+  private isZero(rate: Expr, place: string, most: number): boolean {
+    const known = new Map<string, Range>([[place, [0, most]]]);
+    const [least, greatest] = this.formulas.range(rate, known);
+    return least === 0 && greatest === 0 && this.formulas.finite(rate, known);
+  }
 }
 
-function toMathml(e: Expr, ctx: MathCtx): XmlEl {
-  const m = (x: Expr) => toMathml(x, ctx);
+// ---------------------------------------------------------------------------------------------
+// MathML
+
+const SIGNS: Record<string, string> = {
+  "+": "plus",
+  "-": "minus",
+  "*": "times",
+  "/": "divide",
+  "^": "power",
+  "=": "eq",
+  "<>": "neq",
+  "<": "lt",
+  "<=": "leq",
+  ">": "gt",
+  ">=": "geq",
+  and: "and",
+  or: "or",
+};
+/** Signs that take any number of numbers in MathML. */
+const CHAINED: ReadonlySet<string> = new Set(["+", "*", "and", "or"]);
+
+const mathEl = (content: XmlEl) => el("math", { xmlns: MATHML }, [content]);
+const apply = (sign: string, ...args: XmlEl[]) => el("apply", {}, [el(sign), ...args]);
+
+function mathml(e: Expr): XmlEl {
   switch (e.k) {
     case "num":
-      return textEl("cn", String(e.v));
+      return textEl("cn", decimal(e.v));
     case "bool":
       return el(e.v ? "true" : "false");
-    case "id": {
-      if (ctx.bound?.has(e.name)) return textEl("ci", ` ${e.name} `);
-      const law = ctx.laws?.get(e.name);
-      if (law) return law;
-      const id = ctx.names.byName.get(e.name);
-      if (!id) throw new ExportError(`The rate uses "${e.name}", which is neither a place nor a constant.`);
-      return textEl("ci", ` ${id} `);
-    }
+    case "id":
+      return textEl("ci", ` ${e.name} `);
     case "un":
-      return apply(e.op === "not" ? "not" : "minus", [m(e.e)]);
+      return apply(e.op === "not" ? "not" : "minus", mathml(e.e));
     case "bin": {
-      const op = BIN[e.op];
-      if (!op) throw new ExportError(`SBML cannot express the operator "${e.op}" in a rate.`);
-      return apply(op, [m(e.l), m(e.r)]);
+      const parts = [e.r];
+      let l = e.l;
+      for (; CHAINED.has(e.op) && l.k === "bin" && l.op === e.op; l = l.l) parts.push(l.r);
+      return apply(SIGNS[e.op], ...[...parts, l].reverse().map(mathml));
     }
     case "call": {
-      if (e.name === "MassAction") {
-        if (e.args.length !== 1) throw new ExportError("MassAction takes exactly one argument.");
-        const factors = [m(e.args[0])];
-        for (const [p, w] of ctx.consumed) {
-          if (w === 0) continue;
-          const ci = textEl("ci", ` ${p} `);
-          factors.push(w === 1 ? ci : apply("power", [ci, textEl("cn", String(w))]));
-        }
-        return factors.length === 1 ? factors[0] : apply("times", factors);
-      }
-      if (ctx.defined.has(e.name)) return el("apply", {}, [textEl("ci", ` ${e.name} `), ...e.args.map(m)]);
-      if (e.name === "sqr") return apply("power", [m(e.args[0]), textEl("cn", "2")]);
-      if (e.name === "log10") return apply("log", [m(e.args[0])]);
-      const f = FUN[e.name];
-      if (!f) throw new ExportError(`SBML has no function "${e.name}" for rates.`);
-      return apply(f, e.args.map(m));
+      const { name, args } = e;
+      if (name === CHOICE) return el("piecewise", {}, [el("piece", {}, [mathml(args[1]), mathml(args[0])]), el("otherwise", {}, [mathml(args[2])])]);
+      if (name === CHOOSE) return mathml(chosen(args[0], (args[1] as Extract<Expr, { k: "num" }>).v));
+      if (name.startsWith(DEFINED)) return el("apply", {}, [textEl("ci", ` ${name.slice(DEFINED.length)} `), ...args.map(mathml)]);
+      if (name === "log2") return apply("log", el("logbase", {}, [textEl("cn", "2")]), mathml(args[0]));
+      return apply(MATH_FUNCTIONS[name], ...args.map(mathml));
     }
     case "tuple":
-      throw new ExportError("Rates cannot be tuples.");
+      throw new ExportError("A list of values is not a number.");
   }
 }

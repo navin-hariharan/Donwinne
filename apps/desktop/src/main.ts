@@ -9,11 +9,12 @@ import type { FileFilter, MenuCommand, OpenedFile } from "../../../packages/edit
 import { IPC, type NativeEditCommand } from "./ipc";
 import { automaticUpdates, checkForUpdates, handleUpdateAction, initUpdater, setAutomaticUpdates, updateStatus, updatesSupported } from "./updater";
 import { edition, setEdition } from "./edition";
+import { isModelPath, isOwnFile, modelPaths, readText, replaceFile } from "./files";
 
 const APP_NAME = "Donwinne";
-const MODEL_EXT = ".pns.json";
 const isMac = process.platform === "darwin";
-const devUrl = process.env.PNS_DEV_URL?.trim() || null;
+/** The page of a Vite server instead of our own, only while developing. */
+const devUrl = (!app.isPackaged && process.env.PNS_DEV_URL?.trim()) || null;
 
 app.setName(APP_NAME);
 
@@ -74,11 +75,7 @@ function isAppUrl(url: string): boolean {
     const u = new URL(url);
     if (devUrl) return u.origin === new URL(devUrl).origin;
     const index = resolveIndexHtml();
-    if (u.protocol !== "file:" || !index) return false;
-    const dir = path.dirname(index);
-    const target = decodeURIComponent(u.pathname);
-    const rel = path.relative(dir, process.platform === "win32" ? target.replace(/^\//, "") : target);
-    return !rel.startsWith("..") && !path.isAbsolute(rel);
+    return !!index && isOwnFile(url, index);
   } catch {
     return false;
   }
@@ -240,22 +237,11 @@ function focusedWindow(): BrowserWindow | null {
 // ---------------------------------------------------------------------------------------------
 // Opening files passed by the OS
 
-/** Snoopy, PNML, ANDL and fault tree files open too; the editor works out the format. */
-const OTHER_EXTS = [".pn", ".spped", ".xpn", ".spept", ".colpn", ".tpn", ".sptpt", ".spn", ".spstochpn", ".cpn", ".spcontped", ".hpn", ".sphybrid", ".colspn", ".colstochpn", ".colcpn", ".colcontped", ".colhpn", ".colhybpn", ".fspn", ".fuzzyspstochpn", ".fcpn", ".fspcontped", ".fhpn", ".fsphybrid", ".colfspn", ".colfstochpn", ".colfcpn", ".colcontfped", ".colfhpn", ".mpn", ".spmnet", ".spm", ".spfreen", ".spft", ".ft", ".speft", ".xft", ".colxpn", ".colextpn", ".pnml", ".andl", ".candl"];
-
-function isModelPath(p: string): boolean {
-  const l = p.toLowerCase();
-  return l.endsWith(MODEL_EXT) || OTHER_EXTS.some((e) => l.endsWith(e));
-}
-
-function modelPathsFromArgv(argv: string[]): string[] {
-  // Skip the executable (and, in dev, the app path given to `electron .`).
-  const args = argv.slice(app.isPackaged ? 1 : 2);
-  return args.filter((a) => !a.startsWith("-") && isModelPath(a)).map((a) => path.resolve(a));
-}
+/** The arguments behind the program and, while developing, behind the app path given to `electron .`. */
+const ownArgs = (argv: string[]) => argv.slice(app.isPackaged ? 1 : 2);
 
 async function readOpenedFile(p: string): Promise<OpenedFile> {
-  const content = await fs.readFile(p, "utf8");
+  const content = await readText(p);
   knownPaths.add(p);
   return { path: p, name: path.basename(p), content };
 }
@@ -393,7 +379,7 @@ function registerIpc(): void {
         target = await askSavePath(e.sender, target ?? defaultPathFor(suggestedName), filters);
         if (!target) return null;
       }
-      await fs.writeFile(target, String(content), "utf8");
+      await replaceFile(target, String(content));
       knownPaths.add(target);
       app.addRecentDocument(target);
       return { path: target, name: path.basename(target) };
@@ -403,9 +389,8 @@ function registerIpc(): void {
   handle(IPC.exportFile, async (e, suggestedName: string, data: string | Uint8Array, filters: FileFilter[]) => {
     const target = await askSavePath(e.sender, defaultPathFor(suggestedName), filters);
     if (!target) return false;
-    if (typeof data === "string") await fs.writeFile(target, data, "utf8");
-    else if (data instanceof Uint8Array) await fs.writeFile(target, Buffer.from(data.buffer, data.byteOffset, data.byteLength));
-    else throw new Error("Export data must be text or bytes");
+    if (typeof data !== "string" && !(data instanceof Uint8Array)) throw new Error("Export data must be text or bytes");
+    await replaceFile(target, data);
     return true;
   });
 
@@ -635,15 +620,15 @@ app.on("open-file", (e, p) => {
 if (!screenshotPath && !app.requestSingleInstanceLock()) {
   app.quit();
 } else {
-  app.on("second-instance", (_e, argv) => {
-    for (const p of modelPathsFromArgv(argv)) requestOpen(p);
+  app.on("second-instance", (_e, argv, cwd) => {
+    for (const p of modelPaths(ownArgs(argv), cwd)) requestOpen(p);
     if (mainWindow) {
       if (mainWindow.isMinimized()) mainWindow.restore();
       mainWindow.focus();
     }
   });
 
-  pendingOpen.push(...modelPathsFromArgv(process.argv));
+  pendingOpen.push(...modelPaths(ownArgs(process.argv), process.cwd()));
 
   app.on("before-quit", () => {
     quitting = true;

@@ -62,7 +62,7 @@ at the top of the Analyse menu, shown for APNs and T-APNs.
 | [Counterexamples and witnesses](ctl.md#witnesses-and-counterexamples) | A path that shows why a CTL formula holds or fails; replay it in the token game. | Model checking (CTL) | |
 | [CTL model checking](ctl.md) | Checks temporal properties such as `AG(EF(deadlock))` on the state space. | Analyse > Model checking (CTL)… | |
 | [CTL\*-X slicing](slicing.md#the-algorithms) | Rakow's slicing that keeps CTL\* properties without next-time. | Analyse > Slice the net… | |
-| [CSV of declarations](file-formats.md#declarations-as-csv) | Exports constants, colour sets and variables as a spreadsheet. | File > Export as | |
+| [CSV of declarations](file-formats.md#declarations-as-csv) | Exports initial markings, rates and constants as a spreadsheet. | File > Export as | |
 
 ## D
 
@@ -182,7 +182,7 @@ at the top of the Analyse menu, shown for APNs and T-APNs.
 | --- | --- | --- | --- |
 | [Observers](net-classes.md#observers) | Extra plot curves computed from markings or rates. | Properties panel with nothing selected | |
 | [Offline use](editor.md#installing-and-working-offline) | The installed web app keeps a copy of itself and works without a network. | Automatic | |
-| [Open](file-formats.md#opening-importing-and-saving) | Opens a Donwinne or PNML file. | File > Open… | Ctrl+O |
+| [Open](file-formats.md#opening-importing-and-saving) | Opens a model in any format that Donwinne reads. | File > Open… | Ctrl+O |
 | [Overview map](editor.md#navigating-the-canvas) | A miniature of the page for moving around. | View > Overview map | M |
 
 ## P

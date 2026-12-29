@@ -156,9 +156,11 @@ describe("importers refuse repeated declarations", () => {
     const badTool = good.replace("<value>ph2</value>", "<value>ph2</value><value>ph2</value>");
     expect(badTool).not.toBe(good);
     const noTool = (x: string) => x.replace(/<toolspecific tool="Donwinne"[\s\S]*?<\/toolspecific>/, "");
-    expect(() => importPnml(noTool(bad), parser)).toThrow(/lists the value "ph2" more than once/);
+    // In PNML the ids tell constants apart, so two may have one name: they are named by their ids here.
+    const valuesOfPhil = (x: string) => importPnml(x, parser).declarations.colourSets.find((c) => c.name === "Phil")?.values;
+    expect(valuesOfPhil(noTool(bad))).toEqual(["ph1", m![1], `${m![1]}_again`, "ph3"]);
     expect(() => importPnml(badTool, parser)).toThrow(/lists the value "ph2" more than once/);
-    expect(importPnml(noTool(good), parser).declarations.colourSets.find((c) => c.name === "Phil")?.values).toEqual(["ph1", "ph2", "ph3"]);
+    expect(valuesOfPhil(noTool(good))).toEqual(["ph1", "ph2", "ph3"]);
     expect(() => importPnml(good, parser)).not.toThrow();
   });
 });

@@ -3,7 +3,7 @@
 import { FTEdge, FTNode, Net, emptyNet } from "@pns/core";
 import { FTError } from "./structure";
 import { layoutFaultTree } from "./layout";
-import { minimalCutSets } from "./analysis";
+import { compileFaultTree, isCoherent, minimalCutSets } from "./analysis";
 
 /** Options for {@link importDnf}. */
 export interface DnfImportOptions {
@@ -125,8 +125,11 @@ export function parseDnf(text: string): Literal[][] {
   return terms;
 }
 
-/** Write the minimal cut sets of a fault tree as DNF text, e.g. `(a & b) | c`, using event names. */
-export function exportDnf(net: Net): string {
+/**
+ * Write the minimal cut sets of a fault tree as DNF text, e.g. `(a & b) | c`, using event names.
+ * `warn` is told when the text says less than the tree.
+ */
+export function exportDnf(net: Net, warn: (note: string) => void = () => {}): string {
   // Names are written so that importDnf reads them back as one event each: characters the DNF
   // syntax treats as operators or separators (spaces in "Pump A", "#", "/", ...) become "_",
   // keywords get a "_" suffix, and events whose names clash are numbered.
@@ -142,10 +145,13 @@ export function exportDnf(net: Net): string {
     used.add(name);
     names.set(n.id, name);
   }
-  const sets = minimalCutSets(net);
+  const tree = compileFaultTree(net);
+  const sets = minimalCutSets(tree);
   // DNF text has no constants: refuse instead of writing text ("" or "()") that cannot be read back.
   if (!sets.length) throw new FTError("The top event can never occur, so there are no cut sets to write as DNF");
   if (sets.some((s) => !s.length)) throw new FTError("The top event occurs even when every event works, which DNF text cannot express");
+  if (!isCoherent(tree))
+    warn("Minimal cut sets say which events must occur, not which must not. The NOT or XOR gates of this tree ask for both, so the file describes a tree that fails more often");
   return sets
     .map((s) => (s.length === 1 ? names.get(s[0])! : `(${s.map((id) => names.get(id)!).join(" & ")})`))
     .join(" | ");

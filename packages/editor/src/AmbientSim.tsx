@@ -1,7 +1,8 @@
 import { useLayoutEffect, useMemo, useRef } from "react";
 import { Marking, Net, showTokens, showValue } from "@pns/core";
 import { StructuredTransition, asAmbient, conflicts, markingPairs, showStep, sortSteps } from "@pns/apn";
-import { compiled, simGoto, useStore } from "./store";
+import { compiled, useStore } from "./store";
+import { StepHistory } from "./StepHistory";
 import { revealElement } from "./Elements";
 import {
   BlockReason,
@@ -23,29 +24,13 @@ import {
 /** The step token game of an APN or T-APN (Konios Sec. 3.3, 5.2), in the bottom panel. */
 export function AmbientSimPanel() {
   const net = useStore((s) => s.net);
-  const sim = useStore((s) => s.sim);
-  const simIndex = useStore((s) => s.simIndex);
   const pending = useAmbient((s) => s.pending);
   const maximalOnly = useAmbient((s) => s.maximalOnly);
-  const M = sim[simIndex]?.marking;
-  const listRef = useRef<HTMLOListElement>(null);
-  useLayoutEffect(() => {
-    listRef.current?.querySelector(".current")?.scrollIntoView({ block: "nearest" });
-  }, [simIndex]);
+  const M = useStore((s) => s.sim[s.simIndex]?.marking);
   if (!M) return null;
   return (
     <div className="sim-panel ambient">
-      <div className="sim-col" tabIndex={0}>
-        <h4>History ({sim.length - 1} {sim.length === 2 ? "step" : "steps"})</h4>
-        <ol className="history" ref={listRef} data-testid="step-history">
-          {sim.map((s, i) => (
-            <li key={i} className={i === simIndex ? "current" : i > simIndex ? "future" : ""} onClick={() => simGoto(i)}>
-              <span className="step-no">{i}</span>
-              {s.label}
-            </li>
-          ))}
-        </ol>
-      </div>
+      <StepHistory />
       <FireColumn net={net} M={M} pending={pending} maximalOnly={maximalOnly} />
       <WhyColumn net={net} M={M} />
       <MarkingColumn net={net} M={M} />

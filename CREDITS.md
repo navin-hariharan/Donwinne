@@ -12,7 +12,7 @@ much of its file support follow Snoopy's design, and it reads and writes Snoopy 
 > M. Heiner, M. Herajy, F. Liu, C. Rohr and M. Schwarick. *Snoopy – a unifying Petri net tool.* In: Application and
 > Theory of Petri Nets (PETRI NETS 2012), Lecture Notes in Computer Science, vol. 7347, pp. 398–407. Springer, 2012.
 
-Snoopy website: <https://www-dssz.informatik.tu-cottbus.de/DSSZ/Software/Snoopy>
+Snoopy's source code: <https://github.com/PetriNuts/snoopy>
 
 The net properties analysis (invariants, siphons and traps, structural and behavioural properties) follows the
 property set of **Charlie**, the analysis tool from the same group:
@@ -38,6 +38,18 @@ it remains the work and copyright of its author. [docs/ambient-petri-nets.md](do
 definitions, figures and results to Donwinne.
 
 The example "Konios Fig. 3.1: colour-sensitive inhibitor arc" reproduces Figure 3.1 of the thesis.
+
+## Slicing and the verification framework
+
+The slicing algorithms follow the survey of Khan, Konios and Guelfi, and the framework pipeline follows the paper of
+Konios, Khan, Garcia-Constantino and Lopez-Nava:
+
+> Y. I. Khan, A. Konios and N. Guelfi. *A Survey of Petri Nets Slicing.* ACM Computing Surveys, vol. 51, no. 5,
+> article 109, 2018. <https://doi.org/10.1145/3241736>
+
+> A. Konios, Y. I. Khan, M. Garcia-Constantino and I. H. Lopez-Nava. *A Modular Framework for Modelling and
+> Verification of Activities in Ambient Intelligent Systems.* In: HCII 2023, pp. 503–530. Springer, 2023.
+> <https://doi.org/10.1007/978-3-031-35748-0_35>
 
 ## Open-source libraries
 

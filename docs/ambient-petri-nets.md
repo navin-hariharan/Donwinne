@@ -571,9 +571,9 @@ nothing in the models or the formulas was changed to make a result fit.
 | Check | Result |
 | --- | --- |
 | Formula rows of chapter 7 | 44, of which 43 can be transcribed (Fig. 7.13 for the conference room is cut off in the thesis): 22 for the garage, 21 for the conference room |
-| Verdicts, interleaving | **30 agree, 2 differ, 11 unknown** |
+| Verdicts, interleaving | **41 agree, 2 differ** on the complete graphs |
 | Garage | **22 of 22 agree**, on the complete graph of **573,441 states and 6,225,921 edges**, with 1 dead state and no dead transitions, and AG(EF(deadlock)) true |
-| Conference room | Explored up to 300,000 states (the whole graph has more than 5 million) and checked three-valued. The 2 differences are 7.11 and 7.17a; the 11 unknown verdicts are figures 7.1, 7.3, 7.5, 7.9, 7.19, 7.23, 7.25, 7.27, 7.29, 7.31 and 7.35 |
+| Conference room | **19 of 21 agree**, on the complete graph of **8,444,887 states and 90,397,074 edges**, with 1 dead state. The 2 differences are 7.11 and 7.17a. This run needs about 11 GB of memory and five minutes, so [thesis-complete.test.ts](../packages/analysis/test/thesis-complete.test.ts) makes it on request only. The ordinary tests explore 300,000 states and check three-valued; 8 verdicts agree there, the same 2 differ, and 11 stay unknown (figures 7.1, 7.3, 7.5, 7.9, 7.19, 7.23, 7.25, 7.27, 7.29, 7.31 and 7.35) |
 | Path lengths of Sec. 7.3 | **All 8 reproduce**: garage following advices 4 and 6; conference room following advices 14, 16 and 12 (on up to 1,000,000 states); garage ignoring advices 8 and 10; conference room ignoring advices 16 |
 | Verdicts, maximal steps | **40 of 43 agree** (differences: 7.11 conference, 7.13 garage, 7.39b conference) |
 | Graph sizes, maximal steps | Garage 229 states, 1990 edges, 1 dead state; conference room 366 states, 1740 edges, 1 dead state. The thesis's "maximum concurrency" drawings have 52/87 and 82/130, so **these sizes are not reproduced** (the thesis draws them only for visualisation) |

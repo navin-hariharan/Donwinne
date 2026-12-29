@@ -1,5 +1,6 @@
 // CSV export of simulation traces in Snoopy's layout: a Time column, then one column per series.
 
+import { csvCell } from "@pns/core";
 import type { Trace } from "./simulate";
 
 export interface CsvOptions {
@@ -29,9 +30,8 @@ export function traceToCsv(trace: Trace, opts: CsvOptions = {}): string {
   const fmt = (v: number) => {
     let s = opts.precision ? Number(v.toPrecision(opts.precision)).toString() : String(v);
     if (opts.decimalComma) s = s.replace(".", ",");
-    return s;
+    return s.includes(sep) ? `"${s}"` : s;
   };
-  const quote = (s: string) => (s.includes(sep) || s.includes('"') || /\s/.test(s) ? `"${s.replace(/"/g, '""')}"` : s);
   const cols: { name: string; values: number[] }[] = [];
   for (const s of series) {
     cols.push({ name: s.name, values: s.values });
@@ -40,7 +40,7 @@ export function traceToCsv(trace: Trace, opts: CsvOptions = {}): string {
       if (b) cols.push({ name: `${s.name}_lower`, values: b.lower }, { name: `${s.name}_upper`, values: b.upper });
     }
   }
-  const lines = [["Time", ...cols.map((c) => c.name)].map(quote).join(sep)];
+  const lines = [["Time", ...cols.map((c) => c.name)].map((s) => csvCell(s, sep)).join(sep)];
   trace.times.forEach((t, i) => lines.push([fmt(t), ...cols.map((c) => fmt(c.values[i]))].join(sep)));
   return lines.join("\n") + "\n";
 }

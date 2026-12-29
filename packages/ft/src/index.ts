@@ -31,6 +31,7 @@ export {
   compileFaultTree,
   minimalCutSets,
   minimalPathSets,
+  isCoherent,
   topEventProbability,
   topEventAnalysis,
   rareEventApproximation,

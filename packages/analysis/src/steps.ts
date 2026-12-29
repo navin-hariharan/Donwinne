@@ -2,7 +2,7 @@
 // only, this is the "maximum concurrency" reachability graph of Charlie and Snoopy (as drawn in
 // Konios 2015, Figs 7.41-7.42).
 
-import { checkAbort, type PTNet } from "./ptnet";
+import { MAX_TOKENS, checkAbort, type PTNet } from "./ptnet";
 import { MarkingStore } from "./statespace";
 import { transitionSystemFromGraph, type TransitionSystem, type TransitionSystemOptions } from "./ts";
 
@@ -39,9 +39,17 @@ export interface StepSupport {
 export interface StepStats {
   /** Search nodes visited over all states. */
   searchNodes: number;
-  /** The state limit was reached; how many states were cut by the step limit and by the search-effort limit. */
-  stopped: { states: boolean; steps: number; search: number };
+  /**
+   * The state limit was reached; how many states were cut by the step limit and by the search-effort
+   * limit, and (when there are any) by a step too large to list.
+   */
+  stopped: { states: boolean; steps: number; search: number; size?: number };
 }
+
+/** Most transitions in one step: a step is listed transition by transition on its edge. */
+const MAX_STEP_SIZE = 10_000;
+/** Deepest search for a set of transitions that fits only together (see `ext`). */
+const MAX_EXTENSION = 2_000;
 
 const RESET_REASON =
   "reset arc: it empties the place, and in a step other transitions may consume from or add to the same place, so the result would depend on an order that a step does not have";
@@ -82,8 +90,8 @@ export function describeStepSupport(s: StepSupport, max = 4): string {
  *
  * Each state's steps are enumerated by a depth-first search over multiplicities, bounded by
  * {@link StepSystemOptions.maxStepsPerState} (steps found) and
- * {@link StepSystemOptions.maxSearchNodesPerState} (search effort). A state that hits either is
- * left open, so the graph is incomplete and graph-wide verdicts become unknown. The result's notes
+ * {@link StepSystemOptions.maxSearchNodesPerState} (search effort). A state that hits either, or
+ * that enables a step of more than 10,000 transitions, is left open, so the graph is incomplete and graph-wide verdicts become unknown. The result's notes
  * say which limit stopped it, and {@link stepStats} gives the counts.
  */
 export function stepSystem(pt: PTNet, opts: StepSystemOptions = {}): TransitionSystem {
@@ -98,19 +106,21 @@ export function stepSystem(pt: PTNet, opts: StepSystemOptions = {}): TransitionS
 
   const nP = pt.places.length;
   const nT = pt.transitions.length;
-  const pre: [number, number][][] = Array.from({ length: nT }, () => []);
+  const preMap: Map<number, number>[] = Array.from({ length: nT }, () => new Map());
   const tests: { place: number; weight: number; kind: "read" | "inhibitor" | "equal" }[][] = Array.from({ length: nT }, () => []);
   const deltaMap: Map<number, number>[] = Array.from({ length: nT }, () => new Map());
   for (const a of pt.arcs) {
     const t = a.transition;
     const w = a.weight!;
     if (a.kind === "normal") {
-      if (a.dir === "in") pre[t].push([a.place, w]);
+      // Several arcs from one place add up, and an arc of weight 0 takes nothing.
+      if (a.dir === "in" && w > 0) preMap[t].set(a.place, (preMap[t].get(a.place) ?? 0) + w);
       deltaMap[t].set(a.place, (deltaMap[t].get(a.place) ?? 0) + (a.dir === "in" ? -w : w));
     } else if (a.kind === "equal") tests[t].push({ place: a.place, weight: w, kind: "equal" });
     // As in the interleaving semantics: an inhibitor arc of weight 0 never blocks, a read arc of weight 0 always holds.
     else if (w > 0) tests[t].push({ place: a.place, weight: w, kind: a.kind as "read" | "inhibitor" });
   }
+  const pre = preMap.map((m) => [...m]);
   const delta = deltaMap.map((m) => [...m].filter(([, d]) => d !== 0));
   const capOf = pt.capacity;
   const caps = capOf.flatMap((c, p) => (c === undefined ? [] : [[p, c] as const]));
@@ -127,6 +137,7 @@ export function stepSystem(pt: PTNet, opts: StepSystemOptions = {}): TransitionS
   let cutStates = false;
   let cutSteps = 0;
   let cutSearch = 0;
+  let cutSize = 0;
   let nodesTotal = 0;
   const lastUser = new Int32Array(nP);
 
@@ -143,24 +154,31 @@ export function stepSystem(pt: PTNet, opts: StepSystemOptions = {}): TransitionS
     // candidate competes for one of its inputs, or when more occurrences could break a capacity.
     const onlyMost = cand.map((t, i) => maximalOnly && !fillsCapped[t] && pre[t].every(([p]) => lastUser[p] === i));
 
-    const R = new Int32Array(M); // tokens left after the inputs chosen so far
-    const N = new Int32Array(M); // marking after the step chosen so far
+    const R = Float64Array.from(M); // tokens left after the inputs chosen so far
+    const N = Float64Array.from(M); // marking after the step chosen so far
     const count = new Int32Array(nT);
+    let size = 0; // transitions in the step chosen so far
     let found = 0;
     let nodes = 0;
-    let stop: "" | "steps" | "search" = "";
+    let stop = "" as "" | "steps" | "search" | "size";
     const fitsN = () => {
       for (const [p, c] of caps) if (N[p] > c && N[p] > M[p]) return false;
       return true;
     };
-    const apply = (t: number, k: number) => {
-      for (const [p, d] of delta[t]) N[p] += d * k;
+    /** The most occurrences of t that the tokens left allow. */
+    const most = (t: number) => {
+      if (count[t] > 0 && (!auto || !pre[t].length)) return 0;
+      let k = auto && pre[t].length ? Infinity : 1;
+      for (const [p, w] of pre[t]) k = Math.min(k, Math.floor(R[p] / w));
+      return k;
     };
-    const canAdd = (t: number) => (auto || count[t] === 0) && !(pre[t].length === 0 && count[t] > 0) && pre[t].every(([p, w]) => R[p] >= w);
-    const take = (t: number, k: 1 | -1) => {
+    const canAdd = (t: number) => most(t) > 0;
+    /** Add k occurrences of t to the step (or take them back, k < 0). */
+    const take = (t: number, k: number) => {
       for (const [p, w] of pre[t]) R[p] -= w * k;
+      for (const [p, d] of delta[t]) N[p] += d * k;
       count[t] += k;
-      apply(t, k);
+      size += k;
     };
     // Is some non-empty multiset of candidates addable to the current step, with the capacities
     // still respected? One more occurrence of a transition that fills no capped place always is.
@@ -168,16 +186,16 @@ export function stepSystem(pt: PTNet, opts: StepSystemOptions = {}): TransitionS
     // so a step can be extended by {t, u} together (u makes room for t) but by neither alone.
     // Counts against the search budget; when the budget runs out it answers "yes", so nothing
     // unproven is emitted.
-    const ext = (j: number): boolean => {
+    const ext = (j: number, depth = 0): boolean => {
       for (let x = j; x < cand.length; x++) {
         const t = cand[x];
         if (!canAdd(t)) continue;
-        if (++nodes > maxNodes) {
+        if (++nodes > maxNodes || depth > MAX_EXTENSION) {
           stop = "search";
           return true;
         }
         take(t, 1);
-        const ok = fitsN() || ext(x);
+        const ok = fitsN() || ext(x, depth + 1);
         take(t, -1);
         if (ok) return true;
       }
@@ -194,6 +212,10 @@ export function stepSystem(pt: PTNet, opts: StepSystemOptions = {}): TransitionS
         stop = "steps";
         return;
       }
+      if (size > MAX_STEP_SIZE || N.some((v) => v > MAX_TOKENS)) {
+        stop = "size";
+        return;
+      }
       found++;
       let to = store.find(N);
       if (to < 0) {
@@ -208,34 +230,38 @@ export function stepSystem(pt: PTNet, opts: StepSystemOptions = {}): TransitionS
       for (let t = 0; t < nT; t++) for (let k = 0; k < count[t]; k++) ts.push(t);
       edges.push({ from: s, to, transitions: ts });
     };
-    const rec = (i: number, any: boolean) => {
-      if (stop) return;
-      if (++nodes > maxNodes) {
-        stop = "search";
-        return;
-      }
-      if ((nodes & 4095) === 0) checkAbort(signal);
-      if (i === cand.length) {
-        if (any) emit();
-        return;
-      }
-      const t = cand[i];
-      let k = 0;
-      for (; canAdd(t); k++) take(t, 1);
-      // Largest multiplicity first, then fewer (only the largest when fewer cannot be maximal).
-      const lowest = onlyMost[i] ? k : 0;
-      for (; k >= lowest; k--) {
-        rec(i + 1, any || k > 0);
-        if (k > 0) take(t, -1);
-      }
-      // Remove the occurrences that the skipped branches would have removed.
-      for (; k > 0; k--) take(t, -1);
-    };
-    rec(0, false);
+    // Choose how often each candidate occurs, one after the other: the largest number first, then
+    // fewer (only the largest when fewer cannot be maximal). A loop, as there can be thousands.
+    const lowest = new Int32Array(cand.length);
+    let i = 0;
+    let forward = true;
+    while (i >= 0 && !stop) {
+      if (forward) {
+        if (++nodes > maxNodes) {
+          stop = "search";
+          break;
+        }
+        if ((nodes & 4095) === 0) checkAbort(signal);
+        if (i < cand.length) {
+          const k = most(cand[i]);
+          take(cand[i], k);
+          lowest[i] = onlyMost[i] ? k : 0;
+          i++;
+          continue;
+        }
+        if (size > 0) emit();
+        forward = false;
+      } else if (count[cand[i]] > lowest[i]) {
+        take(cand[i], -1);
+        forward = true;
+      } else take(cand[i], -count[cand[i]]);
+      i += forward ? 1 : -1;
+    }
     nodesTotal += nodes;
     if (stop) {
       open.add(s);
       if (stop === "steps") cutSteps++;
+      else if (stop === "size") cutSize++;
       else cutSearch++;
     }
   }
@@ -246,8 +272,10 @@ export function stepSystem(pt: PTNet, opts: StepSystemOptions = {}): TransitionS
     notes.push(
       `${cutSearch} state${cutSearch === 1 ? "" : "s"} needed more than ${maxNodes} search nodes to enumerate ${maximalOnly ? "maximal " : ""}steps (search-effort limit); their remaining steps were not explored.`,
     );
+  if (cutSize)
+    notes.push(`${cutSize} state${cutSize === 1 ? " enables a step" : "s enable steps"} of more than ${MAX_STEP_SIZE.toLocaleString("en-US")} transitions or lead${cutSize === 1 ? "s" : ""} to more tokens than the analysis can count; their remaining steps were not explored.`);
   if (cutStates) notes.push(`The step graph reached the limit of ${maxStates} states.`);
-  const complete = !cutStates && !cutSteps && !cutSearch;
+  const complete = !cutStates && !cutSteps && !cutSearch && !cutSize;
   if (!complete) notes.push("The step graph is incomplete; results that need the whole graph are reported as unknown.");
   const ts = transitionSystemFromGraph({
     places: pt.places,
@@ -259,7 +287,7 @@ export function stepSystem(pt: PTNet, opts: StepSystemOptions = {}): TransitionS
     ...(complete ? {} : { open: [...open] }),
     notes,
   });
-  const stats: StepStats = { searchNodes: nodesTotal, stopped: { states: cutStates, steps: cutSteps, search: cutSearch } };
+  const stats: StepStats = { searchNodes: nodesTotal, stopped: { states: cutStates, steps: cutSteps, search: cutSearch, ...(cutSize ? { size: cutSize } : {}) } };
   STATS.set(ts, stats);
   return ts;
 }

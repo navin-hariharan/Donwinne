@@ -22,12 +22,28 @@ export function textEl(name: string, text: string, attrs?: XmlEl["attrs"]): XmlE
 // eslint-disable-next-line no-control-regex
 const INVALID = /[\u0000-\u0008\u000B\u000C\u000E-\u001F￾￿]/g;
 
+/** Text without the characters that would make any XML file, an SVG picture too, unreadable. */
+export function xmlSafe(s: string): string {
+  return s.replace(INVALID, "");
+}
+
 function escapeText(s: string): string {
-  return s.replace(INVALID, "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/\r/g, "&#13;");
+  return xmlSafe(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/\r/g, "&#13;");
 }
 
 function escapeAttr(s: string): string {
   return escapeText(s).replace(/"/g, "&quot;").replace(/\t/g, "&#9;").replace(/\n/g, "&#10;");
+}
+
+/** A number without an exponent: decimal numbers in XML have none. */
+export function decimal(x: number): string {
+  const s = String(x);
+  const [, sign, whole, , fraction = "", exponent] = /^(-?)(\d+)(\.(\d+))?e([+-]\d+)$/.exec(s) ?? [];
+  if (exponent === undefined) return s;
+  const digits = whole + fraction;
+  const point = whole.length + Number(exponent);
+  if (point <= 0) return `${sign}0.${"0".repeat(-point)}${digits}`;
+  return point >= digits.length ? `${sign}${digits}${"0".repeat(point - digits.length)}` : `${sign}${digits.slice(0, point)}.${digits.slice(point)}`;
 }
 
 export function renderXml(root: XmlEl): string {
@@ -45,11 +61,20 @@ function write(e: XmlEl, depth: number, out: string[]) {
     out.push(e.text === "" ? `${pad}${open}/>` : `${pad}${open}>${escapeText(e.text)}</${e.name}>`);
   } else if (!kids.length) {
     out.push(`${pad}${open}/>`);
+  } else if (kids.length === 1 && isEmpty(kids[0])) {
+    // On one line: some readers of PNML take the line breaks in a label for its text.
+    const only: string[] = [];
+    write(kids[0], 0, only);
+    out.push(`${pad}${open}>${only[0]}</${e.name}>`);
   } else {
     out.push(`${pad}${open}>`);
     for (const k of kids) write(k, depth + 1, out);
     out.push(`${pad}</${e.name}>`);
   }
+}
+
+function isEmpty(e: XmlEl): boolean {
+  return e.text === undefined && !(e.children ?? []).some(Boolean);
 }
 
 // ---------------------------------------------------------------------------------------------

@@ -68,10 +68,12 @@ Donwinne's firing rule, for every class with a discrete token game, is:
 2. Every **normal** input arc needs its weight (or multiset) of tokens in the place, and these tokens are removed when the transition fires.
 3. Every **read** arc needs its tokens in the place but does not remove them.
 4. Every **inhibitor** arc blocks the transition if the place holds at least the arc's weight of tokens. In a coloured net this is checked colour by colour: the transition is blocked if, for some colour on the arc, the place holds at least that many tokens of that colour.
-5. Every **equal** arc requires the place to hold exactly the arc's weight (in a coloured net, exactly the arc's multiset).
-6. **Reset** arcs never block; firing empties the place.
+5. Every **equal** arc requires the place to hold exactly the arc's weight. In a coloured net this too is checked colour by colour: the place must hold exactly that many tokens of every colour on the arc, and its other colours do not matter. An equal arc without tokens (weight 0, or the empty multiset) asks for an empty place.
+6. **Reset** arcs never block; firing empties the place. In a coloured net, an inscription on the arc names the colours that are taken away; without one, the place loses all its tokens.
 7. **Modifier** arcs are ignored by the firing rule.
-8. Output arcs add their tokens. If an output place has a **capacity**, the marking after firing must respect it, otherwise the transition is not enabled.
+8. Output arcs add their tokens. If an output place has a **capacity**, the marking after firing must respect it, otherwise the transition is not enabled. In a coloured net, a binding that would put a colour into a place whose colour set does not contain it is not enabled either.
+
+Rules 5, 6 and 8 treat colours as Snoopy does.
 
 The rule is implemented in [`../packages/core/src/semantics.ts`](../packages/core/src/semantics.ts).
 
@@ -84,9 +86,9 @@ The rule is implemented in [`../packages/core/src/semantics.ts`](../packages/cor
 | Normal | filled arrowhead | 1 | Consumes tokens from the place, or produces them into it. | all Petri nets |
 | Read (test) | filled dot | 2 | Needs the tokens in the place but does not consume them. | all except P/T, APN and T-APN |
 | Inhibitor | open circle | 3 | Blocks the transition while the place holds at least this many tokens (of the given colour). | all except P/T and T-APN |
-| Reset | double arrowhead | 4 | Empties the place when the transition fires; never blocks it. | all except P/T, APN and T-APN |
-| Equal | open diamond | 5 | Enables the transition only when the place holds exactly this many tokens. | all except P/T, APN and T-APN |
-| Modifier | dashed line | 6 | Lets the place's marking appear in the transition's rate without testing or changing it. | stochastic, continuous and hybrid classes (and their coloured and fuzzy variants) |
+| Reset | double arrowhead | 4 | Empties the place when the transition fires; never blocks it. In coloured nets the inscription names the colours to take away (empty: all). | all except P/T, APN and T-APN |
+| Equal | open diamond | 5 | Enables the transition only when the place holds exactly this many tokens (of each given colour). | all except P/T, APN and T-APN |
+| Modifier | dashed line | 6 | Lets the place's marking appear in the transition's rate without testing or changing it. In coloured nets the inscription names the colours that count (empty: all). | stochastic, continuous and hybrid classes (and their coloured and fuzzy variants) |
 
 Only normal arcs can go from a transition to a place; all the other types go from a place to a transition. Drawing a read, inhibitor, reset or equal arc in a place/transition net turns it into an [extended net](#extended-nets). A place and a transition can be joined by several arcs of different types (for example a read arc and an inhibitor arc), but not by two arcs of the same type.
 
@@ -109,14 +111,28 @@ Markings, arc weights, guards, rates and constant values are written in a small 
 | `++` | Multiset union, for example ``2`red ++ blue`` |
 | `f(x, y)` | A call to a built-in or declared function |
 
-Built-in functions are `min`, `max`, `abs`, `pow`, `sqrt`, `exp`, `log`, `ln`, `log10`, `log2`, `floor`, `ceil`, `round`, `div` (whole-number division), `sqr`, `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `sinh`, `cosh`, `tanh`, `sign` and `empty` (the empty multiset). Coloured nets add `all(CS)` (one token of every colour in colour set `CS`), `succ(v)` and `pred(v)` (the next and previous value; enumerations wrap around). Quantitative nets add the [rate functions](#rate-functions), and fuzzy nets `TFN` and `TZN`.
+Built-in functions are `min`, `max`, `abs`, `pow`, `sqrt`, `exp`, `log`, `ln`, `log10`, `log2`, `floor`, `ceil`, `round`, `div` (whole-number division), `sqr`, `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `sinh`, `cosh`, `tanh`, `sign`, `empty` (the empty multiset) and `when(condition, value)` (the value if the condition holds, otherwise nothing: no tokens, or 0 in a calculation). `log` and `ln` are both the natural logarithm. Coloured nets add:
 
-In an uncoloured net a place's marking is a whole number of tokens or a constant. An arc weight must evaluate to a whole number of at least 1 (a weight of 0 is accepted with a warning, because the arc then has no effect). An arc weight may also mention place names: such a **marking-dependent weight** is evaluated in the current marking when the transition fires. The grammar is in [`../packages/core/src/expr.ts`](../packages/core/src/expr.ts).
+| Function | Value |
+| --- | --- |
+| `all(CS)` | one token of every colour in the colour set `CS` |
+| `succ(v)`, `pred(v)` | the next and the previous value; the last value of an enumeration is followed by its first |
+| `succ(v, CS)`, `pred(v, CS)` | the same in the colour set `CS`, which may be of any type; ranges and products wrap around too |
+| `component(v, 2)` | the second component of the tuple `v` |
+| `elemOf(v, CS)` | whether `v` is a value of the colour set `CS` |
+
+`<` and `>` compare numbers, and values of an enumeration in the order in which they are declared.
+
+If a constant and a place have the same name, expressions always mean the constant, and the Problems tab says so. It also reports a name that nothing declares.
+
+Quantitative nets add the [rate functions](#rate-functions), and fuzzy nets `TFN` and `TZN`.
+
+In an uncoloured net a place's marking is a whole number of tokens or a constant. An arc weight must evaluate to a whole number of at least 1; at a continuous place it may be any positive number. A weight of 0 is accepted with a warning, because the arc then has no effect; only on an equal arc does it have a meaning, namely that the place must be empty. An arc weight may also mention place names: such a **marking-dependent weight** is evaluated in the current marking when the transition fires. The grammar is in [`../packages/core/src/expr.ts`](../packages/core/src/expr.ts).
 
 ## Places: capacity and logical places
 
 - **Capacity** limits how many tokens a place may hold; empty means no limit. A transition whose firing would exceed a capacity is not enabled. In coloured nets the capacity applies to each colour separately.
-- A **logical place** (a fusion place) shares its marking with every other logical place of the same name. Use it to draw one place in several spots, for example on several subnet pages. Turn it on with **Logical place** in the properties panel or **Make logical (fusion) place** in the right-click menu.
+- A **logical place** (a fusion place) shares its marking with every other logical place of the same name. Use it to draw one place in several spots, for example on several subnet pages. If the copies are given different initial markings, the first one counts and the Problems tab says so. Turn it on with **Logical place** in the properties panel or **Make logical (fusion) place** in the right-click menu.
 
 ## Declarations
 
@@ -154,7 +170,8 @@ A constant has a name and a value, which may be a number, a boolean, or an expre
 
 Notes:
 
-- Enumeration and string values are used in expressions as plain names, so write string values without quotes. A value used in two enumerations belongs to the first one.
+- Enumeration and string values are used in expressions as plain names, so write string values without quotes. Only a string value that itself contains a comma or a quotation mark goes in double quotes, as in `in, "out, broken"`; such a value can be used through variables and `all(...)`, but not by name. A value used in two enumerations belongs to the first one.
+- The bounds of an int range are whole numbers. A constant can be used in the condition of a subset, but not as a bound.
 - The values of a union must all be different.
 - A colour set may have at most 100,000 values.
 - T-APNs also use **complementary colour sets** (a set declared as the complement of another, with the same number of values). These are created by the T-APN construction and are kept in files, but there is no field to declare one by hand, and editing such a set's values in the panel turns it into an ordinary set. See [Ambient Petri nets](ambient-petri-nets.md).
@@ -165,7 +182,7 @@ A variable has a name and a colour set, for example `x` of type `Colour`. Variab
 
 ### Functions
 
-A function is written on one line as `name(a, b) = body`, for example `hill(S, K, n) = S^n / (K^n + S^n)`. Functions can be used in rates, weights, guards and inscriptions. A function may call other functions but not itself (directly or indirectly), and every call must pass the right number of arguments. Functions are not available in fault trees and freestyle nets.
+A function is written on one line as `name(a, b) = body`, for example `hill(S, K, n) = S^n / (K^n + S^n)`. Functions can be used in rates, weights, guards and inscriptions. A function may call other functions but not itself (directly or indirectly), and every call must pass the right number of arguments. Functions that call each other so often that one call takes more than 100,000 steps are refused. Functions are not available in fault trees and freestyle nets.
 
 ### Observers
 
@@ -190,13 +207,13 @@ In a coloured net, tokens carry data, called **colours**. Each place has a **col
 
 ### Markings and inscriptions
 
-A marking such as ``2`red ++ blue`` means two red tokens and one blue token. `all(Colour)` puts one token of every colour of `Colour`. In a place of a product colour set, tokens are tuples: ``(red, 1) ++ 2`(blue, 3)``. A place of the `Dot` set holds plain black tokens, and its marking can be written as a number.
+A marking such as ``2`red ++ blue`` means two red tokens and one blue token. `all(Colour)` puts one token of every colour of `Colour`. In a place of a product colour set, tokens are tuples: ``(red, 1) ++ 2`(blue, 3)``. A continuous place holds amounts instead of whole tokens, for example ``0.5`red``. A place of the `Dot` set holds plain black tokens, and its marking can be written as a number.
 
 An arc inscription is a multiset expression that may use variables, for example `x`, ``2`x``, `(x, succ(n))` or `x ++ y`. When a new arc is drawn, its inscription is set to the dot token or to a variable of the place's colour set.
 
 ### Guards and bindings
 
-A transition's **guard** is a boolean expression over its variables, such as `x <> y` or `n < 5`; empty means always true. A **binding** gives each variable of the transition a value. The transition is enabled in a binding when the guard holds and the input arcs, evaluated under that binding, are satisfied by the marking. Variables that appear only on output arcs range over their whole colour set. Donwinne tries at most 10,000 bindings per transition.
+A transition's **guard** is a boolean expression over its variables, such as `x <> y` or `n < 5`; empty means always true. A **binding** gives each variable of the transition a value. The transition is enabled in a binding when the guard holds and the input arcs, evaluated under that binding, are satisfied by the marking. Variables that appear only on output arcs range over their whole colour set. The guard is used to skip values that cannot satisfy it, so a guard that relates a few of many colours stays fast. Donwinne checks at most 10,000 bindings per transition against the marking.
 
 In the token game, clicking a transition with several enabled bindings opens **Choose a binding**; see [Coloured simulation](simulation.md#coloured-nets-in-the-token-game).
 
@@ -243,7 +260,7 @@ Rate functions written in Snoopy's style also set the kind when a model is impor
 
 | Function | Value |
 | --- | --- |
-| `MassAction(k)` | For a stochastic transition, $k \cdot \prod_p \binom{m_p}{w_p}$; for a continuous one, $k \cdot \prod_p m_p^{w_p}$. The product is over the places joined to the transition by normal and read input arcs, with marking $m_p$ and arc weight $w_p$. |
+| `MassAction(k)` | For a stochastic transition, $k \cdot \prod_p \binom{m_p}{w_p}$; for a continuous one, $k \cdot \prod_p m_p^{w_p}$. The product is over the places joined to the transition by normal and read input arcs, with marking $m_p$ and arc weight $w_p$. A place with both a normal and a read arc counts once, with the larger weight. |
 | `BioMassAction(k)` | The same as `MassAction(k)`. |
 | `BioLevelInterpretation(k, N)` | $k N \prod_p (m_p / N)^{w_p}$, for models with $N$ concentration levels. |
 | `MichaelisMenten(vmax, km)` | $v_{max} S / (k_m + S)$, where $S$ is the marking of the first normal input place. A third argument gives $S$ explicitly. |
@@ -260,7 +277,8 @@ In a continuous net, places hold **real amounts** and transitions are continuous
 
 - All places are continuous; the field is called **Initial amount** and accepts real numbers.
 - A place can be marked **Fixed**: its amount stays constant during simulation, like a boundary condition.
-- A transition flows only while each of its continuous input places is above zero; read, inhibitor and equal arcs act as thresholds on the amounts.
+- A transition flows only while each of its input places is above zero. An empty place can still pass on what flows into it at the same time. Read, inhibitor and equal arcs act as thresholds on the amounts: a read arc of weight 2 lets the transition flow while the place holds at least 2.
+- Capacities do not limit a flow. The simulation says so when a continuous transition feeds a place with a capacity.
 
 See [Continuous simulation](simulation.md#continuous-simulation).
 
@@ -288,7 +306,7 @@ The arguments must not decrease. Fuzzy numbers can be used in constants, initial
 
 ## Modulo nets
 
-In a modulo net, token counts are counted **modulo** a number $m$ (the **Modulus**, at least 2, set in the properties panel when nothing is selected). Firing subtracts and adds tokens as usual, then wraps the result into $0, \dots, m-1$. Because subtraction wraps around too, normal input arcs never block a transition, and capacities are not checked. Read, inhibitor and equal arcs still test the marking, and reset arcs set a place to 0. Modulo nets are used for qualitative models in which only counts modulo $m$ matter.
+In a modulo net, token counts are counted **modulo** a number $m$ (the **Modulus**, at least 2, set in the properties panel when nothing is selected). Firing subtracts and adds tokens as usual, then wraps the result into $0, \dots, m-1$. Because subtraction wraps around too, normal input arcs never block a transition, and capacities are not checked. Read, inhibitor and equal arcs still test the marking, and reset arcs set a place to 0. Modulo nets are used for qualitative models in which only counts modulo $m$ matter. In Snoopy these normal arcs are the undirected ones; its directed arcs, which wait for tokens as in an ordinary net, are read as normal arcs with a remark.
 
 ## Music nets
 
@@ -342,7 +360,7 @@ A basic event needs a failure rate or a probability. When it has a rate, the ana
 | Func. dep. (FDEP) | (no output) the first input, the trigger, forces the others, its dependent basic events, to fail | a trigger and at least one dependent (extended trees) |
 | Condition | a condition for an inhibit gate; behaves like Inhibit | exactly two (extended trees) |
 
-The order of inputs matters for Priority AND, Spare and FDEP: inputs are read **from left to right** by their position on the canvas. A k-of-n gate's `k` is set in the properties panel (new gates have k = 2).
+The order of inputs matters for Priority AND, Spare and FDEP: inputs are read **from left to right** by their position on the canvas. A spare unit belongs to one Spare gate; two gates that share a spare are reported, because the analysis cannot tell which of them would get it. A k-of-n gate's `k` is set in the properties panel (new gates have k = 2).
 
 Connections go upwards: from an event or gate to the gate or event it feeds. A valid tree has exactly one top event and no cycles. Priority AND, Spare and FDEP gates and repair rates belong to **extended fault trees**; using them in a plain fault tree is reported in the Problems tab.
 

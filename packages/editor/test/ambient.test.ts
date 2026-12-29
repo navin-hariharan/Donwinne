@@ -1,7 +1,8 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { emptyNet } from "@pns/core";
 import { fig411, rootNet, basicStepNet, thesisFig3_1 } from "@pns/apn";
 import { loadNet, newNet, startSimulation, stopSimulation, useStore } from "../src/store";
-import { blockingInhibitors, conflictReason, enabledAt, fireAmbientStep, insertBlock, pendingStatus, showST, useAmbient, whyBlocked } from "../src/ambient";
+import { blockingInhibitors, cmdConstructTapn, conflictReason, enabledAt, fireAmbientStep, insertBlock, pendingStatus, reopenApn, showST, useAmbient, whyBlocked } from "../src/ambient";
 import { stepRandom } from "../src/simulation";
 
 const M = () => {
@@ -93,5 +94,33 @@ describe("building blocks", () => {
     // A second block with the same names is refused.
     const c = insertBlock(basicStepNet({ start: "p1", finish: "p2", step: "t1" }));
     expect("error" in c).toBe(true);
+  });
+
+  it("are not said to be added to a net that is read-only", () => {
+    loadNet(emptyNet("freestyle"), null);
+    useStore.setState({ edition: "production" });
+    expect(insertBlock(rootNet({ place: "p", users: ["b"] }))).toHaveProperty("error");
+    expect(useStore.getState()).toMatchObject({ selection: [], net: { places: [], netClass: "freestyle" } });
+  });
+});
+
+describe("the T-APN of an APN", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("leads back to the APN, whose unsaved changes are still unsaved", () => {
+    const questions: string[] = [];
+    vi.stubGlobal("window", { confirm: (text: string) => questions.push(text) });
+    loadNet(fig411(), "house.pns.json", "/models/house.pns.json");
+    const apn = useStore.getState().net;
+    cmdConstructTapn();
+    expect(useStore.getState()).toMatchObject({ dirty: true, fileName: null, net: { netClass: "tapn" } });
+    reopenApn();
+    expect(useStore.getState()).toMatchObject({ dirty: false, fileName: "house.pns.json", filePath: null });
+    expect(useStore.getState().net).toBe(apn);
+    useStore.setState({ dirty: true });
+    cmdConstructTapn();
+    reopenApn();
+    expect(useStore.getState()).toMatchObject({ dirty: true, fileName: "house.pns.json", net: { netClass: "apn" } });
+    expect(questions).toHaveLength(3);
   });
 });

@@ -1,17 +1,20 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
-import { create } from "zustand";
-import { Net, disabledReasons, enabledBindings, isColoured, isFaultTree, isFuzzy, showBinding, showTokens, timeBase } from "@pns/core";
-import { SolverName, Trace, simulateAsync, traceToCsv } from "@pns/sim";
-import { faultTreeToPetriNet, importanceMeasures, layoutFaultTree, reliabilityCurve, topEventAnalysis, ImportanceMeasure, TopEventResult } from "@pns/ft";
-import { advanceTime, compiled, fireTransition, fmtTime, problemsOf, select, simGoto, timedEnabled, toast, useStore, edit } from "./store";
+import { useMemo, useState } from "react";
+import { disabledReasons, enabledBindings, isColoured, isFaultTree, isFuzzy, showBinding, showTokens, timeBase } from "@pns/core";
+import { SolverName, traceToCsv } from "@pns/sim";
+import { faultTreeToPetriNet, layoutFaultTree } from "@pns/ft";
+import { xmlSafe } from "@pns/io";
+import { advanceTime, compiled, fireTransition, fmtTime, problemsOf, requestFit, select, timedEnabled, toast, useStore, edit } from "./store";
 import { LinePlot, PlotSeries, SERIES_COLORS, fmt } from "./Plot";
-import { downloadText } from "./fileOps";
+import { downloadText, fileNameFor } from "./fileOps";
+import { NumInput } from "./NumInput";
 import { WATERMARK_HEIGHT, markSvgElement } from "./watermark";
 import { autoLayout } from "./layout";
 import { Splitter } from "./Overlays";
 import { ElementsPanel, revealElement } from "./Elements";
 import { AmbientSimPanel } from "./AmbientSim";
+import { StepHistory } from "./StepHistory";
 import { isAmbientNet } from "./ambient";
+import { PlotSettings, analyseTree, missionTime, plotSettings, runPlot, stopPlot, stopTree, usePlot, useTree, usesRates } from "./runs";
 
 type Panel = "problems" | "elements" | "simulation" | "plot" | "faultTree";
 
@@ -122,13 +125,10 @@ function SimIdle() {
 
 function SimPanel() {
   const net = useStore((s) => s.net);
-  const sim = useStore((s) => s.sim);
-  const simIndex = useStore((s) => s.simIndex);
+  const step = useStore((s) => s.sim[s.simIndex]);
   const cn = compiled(net);
-  const step = sim[simIndex];
   const M = step?.marking;
   const ts = step?.timed;
-  const listRef = useRef<HTMLOListElement>(null);
   const [wait, setWait] = useState("1");
 
   const enabled = useMemo(() => {
@@ -144,25 +144,11 @@ function SimPanel() {
     return cn.transitions.filter((t) => !on.has(t.index)).slice(0, 200).map((t) => ({ t, why: disabledReasons(cn, t.index, M) }));
   }, [cn, M, ts, enabled]);
 
-  useEffect(() => {
-    listRef.current?.querySelector(".current")?.scrollIntoView({ block: "nearest" });
-  }, [simIndex]);
-
   if (!M) return null;
   const tinfo = ts ? timedEnabled(ts) : null;
   return (
     <div className="sim-panel">
-      <div className="sim-col" tabIndex={0}>
-        <h4>History ({sim.length - 1} {sim.length === 2 ? "step" : "steps"})</h4>
-        <ol className="history" ref={listRef}>
-          {sim.map((s, i) => (
-            <li key={i} className={i === simIndex ? "current" : i > simIndex ? "future" : ""} onClick={() => simGoto(i)}>
-              <span className="step-no">{i}</span>
-              {s.label}
-            </li>
-          ))}
-        </ol>
-      </div>
+      <StepHistory />
       <div className="sim-col" tabIndex={0}>
         {ts && tinfo && (
           <div className="clock-box">
@@ -228,90 +214,16 @@ function SimPanel() {
 
 // ---------- quantitative simulation ----------
 
-/** Remove coarse (subnet) nodes, which take no part in simulation. */
-function flatNet(net: Net): Net {
-  const coarse = new Set([...net.places, ...net.transitions].filter((n) => n.coarse).map((n) => n.id));
-  if (!coarse.size) return net;
-  return {
-    ...net,
-    places: net.places.filter((p) => !coarse.has(p.id)),
-    transitions: net.transitions.filter((t) => !coarse.has(t.id)),
-    arcs: net.arcs.filter((a) => !coarse.has(a.source) && !coarse.has(a.target)),
-  };
-}
-
-interface PlotSettings {
-  end: number;
-  points: number;
-  runs: number;
-  solver: SolverName;
-  seed: string;
-  show: "places" | "transitions" | "observers";
-  colours: "aggregate" | "unfolded";
-  logY: boolean;
-}
-
-/**
- * Plot settings and the last result live outside the component so they survive switching tabs,
- * running the token game, or collapsing the panel. They reset when another model is loaded.
- */
-const usePlot = create<{ st: PlotSettings | null; trace: Trace | null; netAtRun: Net | null; hidden: Set<string>; forNet: string | null }>(() => ({
-  st: null,
-  trace: null,
-  netAtRun: null,
-  hidden: new Set(),
-  forNet: null,
-}));
-// Loading a model replaces the net with an empty undo history: start that model with a clean plot.
-useStore.subscribe((s, prev) => {
-  if (s.net !== prev.net && s.past.length === 0 && s.future.length === 0) usePlot.setState({ st: null, trace: null, netAtRun: null, hidden: new Set() });
-});
-
 function PlotPanel() {
   const net = useStore((s) => s.net);
   const tb = timeBase(net.netClass);
-  const plot = usePlot();
-  const defaults: PlotSettings = { end: 100, points: 201, runs: tb === "continuous" ? 1 : 20, solver: "rk45", seed: "", show: "places", colours: "aggregate", logY: false };
-  const st = plot.st ?? defaults;
-  const trace = plot.trace;
-  const hidden = plot.hidden;
+  const { st: chosen, trace, netAtRun, hidden, progress, error } = usePlot();
+  const settings = plotSettings(net, chosen);
+  // The last run may have had observers that are gone now.
+  const st = settings.show === "observers" && !trace?.observers?.length ? { ...settings, show: "places" as const } : settings;
   const setHidden = (f: (h: Set<string>) => Set<string>) => usePlot.setState({ hidden: f(usePlot.getState().hidden) });
-  const [progress, setProgress] = useState<number | null>(null);
-  const abort = useRef<AbortController | null>(null);
-  const [error, setError] = useState<string | null>(null);
   const set = (p: Partial<PlotSettings>) => usePlot.setState({ st: { ...st, ...p } });
-  const setTrace = (t: Trace | null) => usePlot.setState({ trace: t, netAtRun: t ? net : null });
-  const stale = trace && plot.netAtRun !== net;
-
-  const run = async () => {
-    const errs = problemsOf(net).filter((p) => p.severity === "error");
-    if (errs.length) {
-      setError(`Fix ${errs.length} problem${errs.length > 1 ? "s" : ""} first: ${errs[0].message}`);
-      return;
-    }
-    setError(null);
-    abort.current = new AbortController();
-    setProgress(0);
-    try {
-      const t = await simulateAsync(flatNet(net), {
-        end: st.end,
-        points: st.points,
-        runs: tb === "continuous" ? 1 : st.runs,
-        solver: st.solver,
-        seed: st.seed ? Number(st.seed) : undefined,
-        signal: abort.current.signal,
-        onProgress: (f) => setProgress(f),
-        colouredOutput: isColoured(net.netClass) ? "both" : undefined,
-      });
-      setTrace(t);
-      if (t.warnings.length) toast(t.warnings[0]);
-    } catch (e) {
-      if ((e as Error).name !== "AbortError") setError((e as Error).message);
-    } finally {
-      setProgress(null);
-      abort.current = null;
-    }
-  };
+  const stale = trace && netAtRun !== net;
 
   const series: (PlotSeries & { id: string })[] = useMemo(() => {
     if (!trace) return [];
@@ -326,7 +238,7 @@ function PlotPanel() {
 
   const exportCsv = () => {
     if (!trace) return;
-    downloadText(`${net.name || "simulation"}.csv`, traceToCsv(trace, {}), "text/csv", "csv");
+    downloadText(fileNameFor(net.name, ".csv", "simulation"), traceToCsv(trace, {}), "text/csv", "csv");
   };
 
   return (
@@ -364,13 +276,15 @@ function PlotPanel() {
           </label>
         )}
         {progress === null ? (
-          <button className="primary" onClick={run} data-testid="run-plot">
+          <button className="primary" onClick={() => void runPlot()} data-testid="run-plot">
             ▶ Run simulation
           </button>
         ) : (
           <>
             <progress value={progress} max={1} />
-            <button onClick={() => abort.current?.abort()}>Stop</button>
+            <button onClick={stopPlot} data-testid="stop-plot">
+              Stop
+            </button>
           </>
         )}
         {trace && (
@@ -496,100 +410,44 @@ function exportPlotImage(name: string) {
   const h = Math.round(r.height) + WATERMARK_HEIGHT;
   clone.setAttribute("height", String(h));
   markSvgElement(clone, Math.round(r.width), h);
-  downloadText(`${name}.svg`, new XMLSerializer().serializeToString(clone), "image/svg+xml", "svg");
-}
-
-/**
- * A number box that lets you type freely (even clear it) and only passes on values in range;
- * on leaving the box it shows the value in use again.
- */
-function NumInput({ value, onChange, min = -Infinity, max = Infinity, integer, style }: { value: number; onChange: (v: number) => void; min?: number; max?: number; integer?: boolean; style?: React.CSSProperties }) {
-  const [draft, setDraft] = useState<string | null>(null);
-  const valid = (t: string) => {
-    const v = Number(t);
-    return t.trim() !== "" && Number.isFinite(v) && v >= min && v <= max && (!integer || Number.isInteger(v));
-  };
-  return (
-    <input
-      type="number"
-      min={Number.isFinite(min) ? min : undefined}
-      max={Number.isFinite(max) ? max : undefined}
-      step={integer ? 1 : "any"}
-      className={draft !== null && !valid(draft) ? "invalid" : ""}
-      title={Number.isFinite(max) ? `From ${min} to ${max}` : Number.isFinite(min) ? `At least ${min}` : undefined}
-      style={style}
-      value={draft ?? String(value)}
-      onChange={(e) => {
-        setDraft(e.target.value);
-        if (valid(e.target.value)) onChange(Number(e.target.value));
-      }}
-      onBlur={() => setDraft(null)}
-    />
-  );
+  downloadText(fileNameFor(name, ".svg"), xmlSafe(new XMLSerializer().serializeToString(clone)), "image/svg+xml", "svg");
 }
 
 // ---------- fault trees ----------
 
+/** Cut sets shown in the panel; there can be thousands more. */
+const CUT_SETS_SHOWN = 300;
+
 function FaultTreePanel() {
   const net = useStore((s) => s.net);
-  const usesRates0 = net.faultTree?.nodes.some((n) => n.failureRate);
-  // Rates need a mission time; start with a sensible one rather than an error.
-  const [time, setTime] = useState(usesRates0 ? "1000" : "");
-  const runRequest = useStore((s) => s.ftRunRequest);
-  const [result, setResult] = useState<{ top: TopEventResult; imp: ImportanceMeasure[]; curve?: { times: number[]; unreliability: number[] } } | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [cutSel, setCutSel] = useState<number | null>(null);
-  const name = (id: string) => net.faultTree?.nodes.find((n) => n.id === id)?.name ?? id;
-  const usesRates = net.faultTree?.nodes.some((n) => n.failureRate);
-
-  const analyse = () => {
-    setError(null);
-    setCutSel(null);
-    useStore.setState({ ftFailed: [] });
-    try {
-      const t = time.trim() ? Number(time) : undefined;
-      if (t !== undefined && !(t >= 0)) throw new Error("Mission time must be a number of zero or more");
-      const top = topEventAnalysis(net, { time: t });
-      const imp = importanceMeasures(net, { time: t });
-      let curve;
-      if (t && usesRates) {
-        const c = reliabilityCurve(net, { end: t, points: 101 });
-        curve = { times: c.times, unreliability: c.unreliability };
-      }
-      setResult({ top, imp, curve });
-    } catch (e) {
-      setResult(null);
-      setError((e as Error).message);
-    }
-  };
-
-  // The toolbar's "Analyse tree" button asks for a run.
-  useEffect(() => {
-    if (runRequest) analyse();
-  }, [runRequest]); // eslint-disable-line react-hooks/exhaustive-deps
-
-  const showCut = (i: number, cut: string[]) => {
-    setCutSel(i);
-    useStore.setState({ ftFailed: cut });
-  };
+  const highlighted = useStore((s) => s.ftFailed);
+  const { time, busy, result, netAtRun, error } = useTree();
+  // The names at the time of the analysis: events may have been deleted since then.
+  const names = useMemo(() => new Map(netAtRun?.faultTree?.nodes.map((n) => [n.id, n.name])), [netAtRun]);
+  const curve = useMemo(() => result?.curve && [{ name: "Unreliability", values: result.curve.unreliability }], [result]);
 
   return (
     <div className="ft-panel">
       <div className="plot-settings">
         <label title="Needed when basic events have failure rates">
           Mission time
-          <input value={time} placeholder={usesRates ? "e.g. 1000 (hours)" : "not needed"} onChange={(e) => setTime(e.target.value)} style={{ width: 130 }} />
+          <input
+            value={missionTime(net, time)}
+            placeholder={usesRates(net) ? "e.g. 1000 (hours)" : "not needed"}
+            onChange={(e) => useTree.setState({ time: e.target.value })}
+            style={{ width: 130 }}
+          />
         </label>
-        <button className="primary" onClick={analyse} data-testid="analyse-ft">
-          Analyse
-        </button>
-        <button
-          className="small"
-          onClick={() => {
-            edit((n) => layoutFaultTree(n));
-            useStore.setState({ fitRequest: useStore.getState().fitRequest + 1 });
-          }}
-        >
+        {busy ? (
+          <button onClick={stopTree} data-testid="stop-ft">
+            Stop
+          </button>
+        ) : (
+          <button className="primary" onClick={() => void analyseTree()} data-testid="analyse-ft">
+            Analyse
+          </button>
+        )}
+        <button className="small" onClick={() => edit((n) => layoutFaultTree(n)) && requestFit()}>
           Tidy layout
         </button>
         <button
@@ -600,7 +458,7 @@ function FaultTreePanel() {
               const pn = faultTreeToPetriNet(net);
               // An ordinary edit, so Undo brings the fault tree back.
               const base = useStore.getState().past.length;
-              edit(() => ({ ...pn, name: `${net.name || "Fault tree"} (Petri net)` }));
+              if (!edit(() => ({ ...pn, name: `${net.name || "Fault tree"} (Petri net)` }))) return;
               useStore.setState({ selection: [], page: null, ftFailed: [] });
               void autoLayout("layeredDown").then(() => {
                 // Converting and laying out is one step: a single undo brings the fault tree back.
@@ -618,7 +476,8 @@ function FaultTreePanel() {
         </button>
       </div>
       {error && <p className="error-text">{error}</p>}
-      {!result && !error && <div className="empty">Analyse computes the top event probability, the minimal cut sets and how much each basic event matters.</div>}
+      {!result && !error && <div className="empty">{busy ? "Analysing the tree…" : "Analyse computes the top event probability, the minimal cut sets and how much each basic event matters."}</div>}
+      {result && netAtRun !== net && <div className="warn-text small">The tree changed since this analysis. Analyse it again to update.</div>}
       {result && (
         <div className="ft-results">
           <div className="ft-col">
@@ -628,29 +487,33 @@ function FaultTreePanel() {
                 <span>top event probability{result.top.standardError ? ` ± ${fmt(result.top.standardError)}` : ""}</span>
               </div>
               <div className="stat">
-                <b>{result.top.minimalCutSets.length}</b>
+                <b>{result.top.cutSetCount < 1e6 ? result.top.cutSetCount.toLocaleString() : fmt(result.top.cutSetCount)}</b>
                 <span>minimal cut sets</span>
               </div>
             </div>
             <p className="muted small">
-              {result.top.method === "monteCarlo" ? "Monte Carlo simulation (dynamic gates)" : "Exact (BDD)"}. Rare-event approximation {fmt(result.top.rareEvent)}, min-cut upper bound{" "}
-              {fmt(result.top.minCutUpperBound)}.
+              {result.top.method === "monteCarlo" ? "Monte Carlo simulation (dynamic gates)" : "Exact (BDD)"}. Rare-event approximation {fmt(result.top.rareEvent)}
+              {result.top.minCutUpperBound === null ? "; too many cut sets for the min-cut upper bound" : `, min-cut upper bound ${fmt(result.top.minCutUpperBound)}`}.
             </p>
-            {result.curve && (
+            {result.curve && curve && (
               <>
                 <h4>Unreliability over the mission</h4>
-                <LinePlot times={result.curve.times} series={[{ name: "Unreliability", values: result.curve.unreliability }]} height={150} xLabel="time (hours)" yLabel="P(top event by t)" />
+                <LinePlot times={result.curve.times} series={curve} height={150} xLabel="time (hours)" yLabel="P(top event by t)" />
               </>
             )}
           </div>
           <div className="ft-col">
             <h4>Minimal cut sets</h4>
-            <p className="muted small">Click one to highlight its events on the canvas.</p>
+            <p className="muted small">
+              Click one to highlight its events on the canvas.
+              {result.top.cutSetCount > CUT_SETS_SHOWN && ` These are the ${CUT_SETS_SHOWN} smallest.`}
+              {!result.top.coherent && " The tree has NOT or XOR gates: a cut set says which events must occur, but not which must not."}
+            </p>
             <ol className="cutsets">
-              {result.top.minimalCutSets.slice(0, 300).map((c, i) => (
-                <li key={i} className={cutSel === i ? "on" : ""} onClick={() => showCut(i, c)}>
+              {result.top.minimalCutSets.slice(0, CUT_SETS_SHOWN).map((c, i) => (
+                <li key={i} className={highlighted === c ? "on" : ""} onClick={() => useStore.setState({ ftFailed: c })}>
                   {"{"}
-                  {c.map(name).join(", ")}
+                  {c.map((id) => names.get(id)).join(", ")}
                   {"}"}
                 </li>
               ))}

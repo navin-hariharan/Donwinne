@@ -22,12 +22,14 @@ import {
   EvalEnv,
   Expr,
   ExprError,
+  MAX_CALL_DEPTH,
   UserFunction,
   Value,
   bool,
   calls,
   evaluate,
   identifiers,
+  namesUsed,
   num,
   parse,
   parseCached,
@@ -35,6 +37,7 @@ import {
   toMultiset,
   valueKey,
 } from "./expr";
+import { GuardPlan, guardPlan, searchBindings } from "./bindings";
 import { Multiset } from "./multiset";
 import { AMBIENT_DEFAULT_CAPACITY, ambientCapacity, ambientProblems, complementsOf } from "./ambient";
 import { scheduleArity, scheduleProblem } from "./schedule";
@@ -100,6 +103,8 @@ export interface CompiledNet {
 
 const MAX_DOMAIN = 100_000;
 
+const tooLarge = (cs: ColourSetDecl) => new ExprError(`Colour set ${cs.name} is too large`);
+
 /**
  * The values of a colour set. `sets` holds the domains of the sets declared before it; `env`
  * evaluates subset predicates (constants, functions), the variable `x` being bound to each candidate.
@@ -134,7 +139,9 @@ export function colourSetDomain(cs: ColourSetDecl, sets: Map<string, Value[]>, e
     case "int": {
       const lo = cs.min ?? 0;
       const hi = cs.max ?? lo;
-      if (hi - lo + 1 > MAX_DOMAIN) throw new ExprError(`Colour set ${cs.name} is too large`);
+      // Beyond the exact whole numbers i + 1 can equal i, and the loop below would never end.
+      if (!Number.isSafeInteger(lo) || !Number.isSafeInteger(hi)) throw new ExprError(`The bounds of colour set ${cs.name} must be whole numbers`);
+      if (hi - lo + 1 > MAX_DOMAIN) throw tooLarge(cs);
       const out: Value[] = [];
       for (let i = lo; i <= hi; i++) out.push(i);
       return out;
@@ -144,9 +151,9 @@ export function colourSetDomain(cs: ColourSetDecl, sets: Map<string, Value[]>, e
       for (const c of cs.components ?? []) {
         const d = sets.get(c);
         if (!d) throw new ExprError(`Unknown colour set "${c}" in ${cs.name}`);
+        if (acc.length * d.length > MAX_DOMAIN) throw tooLarge(cs);
         const next: Value[][] = [];
         for (const prefix of acc) for (const v of d) next.push([...prefix, v]);
-        if (next.length > MAX_DOMAIN) throw new ExprError(`Colour set ${cs.name} is too large`);
         acc = next;
       }
       return acc;
@@ -154,9 +161,8 @@ export function colourSetDomain(cs: ColourSetDecl, sets: Map<string, Value[]>, e
     case "union": {
       // The plain union of the component domains; a value in two components is an error.
       if (!cs.components?.length) throw new ExprError(`Colour set ${cs.name} needs at least one component`);
-      const out: Value[] = [];
-      cs.components.forEach((_, i) => out.push(...component(i)));
-      if (out.length > MAX_DOMAIN) throw new ExprError(`Colour set ${cs.name} is too large`);
+      const out = cs.components.flatMap((_, i) => component(i));
+      if (out.length > MAX_DOMAIN) throw tooLarge(cs);
       return noDuplicates(out);
     }
     case "alias":
@@ -175,6 +181,7 @@ export function colourSetDomain(cs: ColourSetDecl, sets: Map<string, Value[]>, e
         const local: EvalEnv = {
           lookup: (n) => (n === "x" ? v : env?.lookup(n)),
           call: env?.call ? (n, a) => env.call!(n, a) : undefined,
+          position: env?.position ? (n) => env.position!(n) : undefined,
           functions: env?.functions,
         };
         try {
@@ -193,6 +200,7 @@ const KNOWN_FUNCTIONS: ReadonlySet<string> = new Set<string>([
   "all",
   "succ",
   "pred",
+  "elemOf",
   // Snoopy rate functions (evaluated by @pns/sim) and fuzzy numbers.
   "MassAction",
   "BioMassAction",
@@ -209,10 +217,49 @@ const KNOWN_FUNCTIONS: ReadonlySet<string> = new Set<string>([
 
 const IDENT = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
+/** Most operations one call of a function may take, with those of the functions it calls. */
+const MAX_FUNCTION_STEPS = 100_000;
+
+/** Number of nodes of an expression. */
+function exprSize(root: Expr): number {
+  let n = 0;
+  const stack: Expr[] = [root];
+  while (stack.length) {
+    const e = stack.pop()!;
+    n++;
+    if (e.k === "bin") stack.push(e.l, e.r);
+    else if (e.k === "un") stack.push(e.e);
+    else if (e.k === "call") for (const a of e.args) stack.push(a);
+    else if (e.k === "tuple") for (const a of e.items) stack.push(a);
+  }
+  return n;
+}
+
+/**
+ * The nodes of a graph in an order in which each comes after every node it points to. Nodes that
+ * lie on a cycle or lead into one are left out.
+ */
+function bottomUp(edges: ReadonlyMap<string, string[]>): string[] {
+  const waiting = new Map<string, number>();
+  const from = new Map<string, string[]>([...edges.keys()].map((n) => [n, []]));
+  for (const [n, targets] of edges) {
+    waiting.set(n, targets.length);
+    for (const t of targets) from.get(t)!.push(n);
+  }
+  const order = [...edges.keys()].filter((n) => !waiting.get(n));
+  for (const n of order)
+    for (const m of from.get(n)!) {
+      const left = waiting.get(m)! - 1;
+      waiting.set(m, left);
+      if (!left) order.push(m);
+    }
+  return order;
+}
+
 /**
  * Parse and check user function declarations: names, parameters, bodies, calls of unknown functions,
- * wrong numbers of arguments and (mutual) recursion. Problems are appended to `problems`; functions
- * with errors are left out of the result.
+ * wrong numbers of arguments, (mutual) recursion and calls that would take too long. Problems are
+ * appended to `problems`; functions with errors are left out of the result.
  */
 function compileFunctions(decls: FunctionDecl[] | undefined, problems: Problem[]): Map<string, UserFunction> {
   const out = new Map<string, UserFunction>();
@@ -263,25 +310,41 @@ function compileFunctions(decls: FunctionDecl[] | undefined, problems: Problem[]
       out.delete(f.name);
     }
   }
-  // Recursion: a cycle in the call graph.
-  const state = new Map<string, 1 | 2>();
-  const stack: string[] = [];
-  const cyclic = new Set<string>();
-  const visit = (name: string) => {
-    state.set(name, 1);
-    stack.push(name);
-    for (const c of calls(out.get(name)!.body)) {
-      if (!out.has(c.name)) continue;
-      const st = state.get(c.name);
-      if (st === 1) stack.slice(stack.indexOf(c.name)).forEach((n) => cyclic.add(n));
-      else if (st === undefined) visit(c.name);
-    }
-    stack.pop();
-    state.set(name, 2);
-  };
-  for (const name of out.keys()) if (!state.has(name)) visit(name);
-  for (const name of cyclic) {
+  // Recursion: what is left of the call graph after taking away the functions that call nothing
+  // left, and then those that nothing left calls (they only lead into a cycle).
+  const callees = new Map([...out.values()].map((f) => [f.name, calls(f.body).map((c) => c.name).filter((c) => out.has(c))]));
+  const order = bottomUp(callees);
+  const settled = new Set(order);
+  const callers = new Map([...out.keys()].filter((n) => !settled.has(n)).map((n) => [n, [] as string[]]));
+  for (const n of callers.keys()) for (const c of callees.get(n)!) callers.get(c)?.push(n);
+  const leading = new Set(bottomUp(callers));
+  for (const name of callers.keys()) {
+    if (leading.has(name)) continue;
     problems.push({ severity: "error", message: `Function ${name} calls itself, directly or through other functions (recursion is not allowed)` });
+    out.delete(name);
+  }
+  // A few lines can call each other so often that one evaluation never ends: f1 = f0() + f0(), f2 = f1() + f1(), ...
+  const steps = new Map<string, number>();
+  const depth = new Map<string, number>();
+  for (const name of order) {
+    let n = exprSize(out.get(name)!.body);
+    let d = 1;
+    for (const c of callees.get(name)!) {
+      n += steps.get(c)!;
+      d = Math.max(d, depth.get(c)! + 1);
+    }
+    steps.set(name, n);
+    depth.set(name, d);
+  }
+  for (const name of order) {
+    const bad =
+      steps.get(name)! > MAX_FUNCTION_STEPS
+        ? `one call takes more than ${MAX_FUNCTION_STEPS} steps, counting the functions it calls`
+        : depth.get(name)! > MAX_CALL_DEPTH
+          ? `its calls are nested more than ${MAX_CALL_DEPTH} deep`
+          : undefined;
+    if (!bad) continue;
+    problems.push({ severity: "error", message: `Function ${name}: ${bad}` });
     out.delete(name);
   }
   return out;
@@ -296,11 +359,19 @@ function callProblems(e: Expr, functions: ReadonlyMap<string, UserFunction>, dec
   for (const c of calls(e)) {
     const f = functions.get(c.name);
     if (f) {
-      if (f.params.length !== c.argc)
-        out.push(`${c.name} takes ${f.params.length} argument${f.params.length === 1 ? "" : "s"} but is called with ${c.argc}`);
+      if (f.params.length !== c.args.length)
+        out.push(`${c.name} takes ${f.params.length} argument${f.params.length === 1 ? "" : "s"} but is called with ${c.args.length}`);
     } else if (!KNOWN_FUNCTIONS.has(c.name) && !declared.has(c.name)) out.push(`unknown function ${c.name}`);
   }
   return [...new Set(out)];
+}
+
+/** The simulation interval, which rates may use; the simulator gives them their values. */
+const SIMULATION_NAMES = ["_SimStart", "_SimEnd"];
+
+/** Names in an expression that nothing declares, as messages. `params`: a function's own parameters. */
+function nameProblems(e: Expr, known: (name: string) => boolean, params: string[] = []): string[] {
+  return [...identifiers(e)].filter((n) => !params.includes(n) && !known(n)).map((n) => `unknown name ${n}`);
 }
 
 /**
@@ -440,6 +511,7 @@ export function compile(fullNet: Net): CompiledNet {
       }
       return colourCall(name, args, colourSets, enumValues);
     },
+    position: (name) => positionOf(name, colourSets, enumValues),
     functions,
   };
 
@@ -497,6 +569,8 @@ export function compile(fullNet: Net): CompiledNet {
   for (const p of net.places) {
     if ((names.get(p.name) ?? 0) > 1 && !p.logical)
       problems.push({ severity: "warning", message: `More than one place is named ${p.name}`, elementId: p.id });
+    if (constDecls.has(p.name))
+      problems.push({ severity: "warning", message: `${p.name} is the name of a place and of a constant; in expressions it means the constant`, elementId: p.id });
   }
   const tnames = new Set<string>();
   for (const t of net.transitions) {
@@ -521,10 +595,16 @@ export function compile(fullNet: Net): CompiledNet {
   }));
   const tById = new Map(transitions.map((t) => [t.id, t]));
 
+  // What a name in an inscription or a guard can mean: see envFor. A constant that has a problem of
+  // its own is reported once, as a constant.
+  const placeNames = new Set(net.places.map((p) => p.name));
+  const known = (name: string) =>
+    constDecls.has(name) || placeNames.has(name) || name === DOT || (coloured && (variables.has(name) || enumValues.has(name) || colourSets.has(name)));
+
   const parseOrReport = (src: string, what: string, elementId: string): Expr | null => {
     try {
       const e = parseCached(src);
-      for (const m of callProblems(e, functions, declaredFunctions)) problems.push({ severity: "error", message: `${what}: ${m}`, elementId });
+      for (const m of [...callProblems(e, functions, declaredFunctions), ...nameProblems(e, known)]) problems.push({ severity: "error", message: `${what}: ${m}`, elementId });
       return e;
     } catch (e) {
       problems.push({ severity: "error", message: `${what}: ${(e as Error).message}`, elementId });
@@ -578,7 +658,7 @@ export function compile(fullNet: Net): CompiledNet {
       if (typeof w === "number") {
         const cont = !!(sp ?? tp)?.continuous;
         if (w < 0) problems.push({ severity: "error", message: `${arcName}: the weight ${w} is negative`, elementId: a.id });
-        else if (w === 0) problems.push({ severity: "warning", message: `${arcName}: weight 0 has no effect`, elementId: a.id });
+        else if (w === 0 && a.kind !== "equal") problems.push({ severity: "warning", message: `${arcName}: weight 0 has no effect`, elementId: a.id });
         else if (!cont && !Number.isInteger(w) && net.netClass !== "freestyle")
           problems.push({ severity: "error", message: `${arcName}: arc weights move whole tokens; ${w} is not a whole number`, elementId: a.id });
       }
@@ -602,7 +682,9 @@ export function compile(fullNet: Net): CompiledNet {
     // which Snoopy also allows. Nothing to report.
   }
 
-  // Rates are evaluated by the simulator; unknown functions there are only warnings here.
+  // Rates are evaluated by the simulator; unknown functions and names there are only warnings here.
+  // In a coloured net a rate may also name one instance of a place, such as p_red.
+  const knownInRate = (name: string) => known(name) || SIMULATION_NAMES.includes(name) || (coloured && [...placeNames].some((p) => name.startsWith(`${p}_`)));
   if (timeBase(net.netClass)) {
     for (const t of net.transitions) {
       const src = t.rate?.trim();
@@ -620,6 +702,7 @@ export function compile(fullNet: Net): CompiledNet {
       if (!e) continue;
       for (const m of callProblems(e, functions, declaredFunctions))
         problems.push({ severity: /^unknown/.test(m) ? "warning" : "error", message: `Rate of ${t.name}: ${m}`, elementId: t.id });
+      for (const m of nameProblems(e, knownInRate)) problems.push({ severity: "warning", message: `Rate of ${t.name}: ${m}`, elementId: t.id });
       const sch = scheduleCheck(e, t.kind === "scheduled", baseEnv);
       if (sch) problems.push({ severity: sch.severity, message: `Schedule of ${t.name}: ${sch.message}`, elementId: t.id });
     }
@@ -627,6 +710,10 @@ export function compile(fullNet: Net): CompiledNet {
     for (const p of net.places)
       if (p.fixed) problems.push({ severity: "warning", message: `Fixed places only take effect in simulations of quantitative nets`, elementId: p.id });
   }
+
+  // A function may never be called, so a name nobody declared is only a warning in its body.
+  for (const f of functions.values())
+    for (const m of nameProblems(f.body, knownInRate, f.params)) problems.push({ severity: "warning", message: `Function ${f.name}: ${m}` });
 
   checkObservers(net, functions, declaredFunctions, problems);
 
@@ -664,12 +751,40 @@ export function compile(fullNet: Net): CompiledNet {
         }
       } else if (cp.capacity !== undefined && exceedsCapacity(m, cp.capacity))
         problems.push({ severity: "error", message: `The initial marking of ${p.name} exceeds its capacity`, elementId: p.id });
+      if (modulus && m.size >= modulus)
+        problems.push({ severity: "warning", message: `The marking ${m.size} of ${p.name} counts as ${m.size % modulus}, because the net counts tokens modulo ${modulus}`, elementId: p.id });
     } catch (e) {
       problems.push({ severity: "error", message: `Marking of ${p.name}: ${(e as Error).message}`, elementId: p.id });
     }
   }
-  if (ambient) problems.push(...ambientProblems(net, cn));
+  for (const p of logicalMarkingProblems(cn)) problems.push(p);
+  if (ambient) for (const p of ambientProblems(net, cn)) problems.push(p);
   return cn;
+}
+
+/** Logical places of one name share one marking, the first copy's; copies that say otherwise are reported. */
+function logicalMarkingProblems(cn: CompiledNet): Problem[] {
+  const out: Problem[] = [];
+  const source = new Map(cn.net.places.map((p) => [p.id, p.marking.trim()]));
+  for (const group of cn.slotPlaces) {
+    const first = source.get(group[0].id)!;
+    for (const p of group.slice(1)) {
+      const text = source.get(p.id)!;
+      if (text === first) continue;
+      try {
+        if (parseMarking(cn, text, p).equals(parseMarking(cn, first, group[0]))) continue;
+      } catch {
+        continue; // Reported as a problem of the marking.
+      }
+      out.push({
+        severity: "warning",
+        message: `The copies of the logical place ${p.name} hold different markings (${first || "empty"} and ${text || "empty"}); the first one counts`,
+        elementId: p.id,
+      });
+      break;
+    }
+  }
+  return out;
 }
 
 /** Observers: unique names, valid expressions over place names (place observers) or transition names. */
@@ -709,48 +824,77 @@ function checkObservers(net: Net, functions: Map<string, UserFunction>, declared
   }
 }
 
+/** Where a value stands in the enumeration it belongs to. */
+function positionOf(name: string, sets: Map<string, Value[]>, enums: Map<string, string>): number | undefined {
+  const d = sets.get(enums.get(name) ?? "");
+  return d && domainKeys(d).get(valueKey(name));
+}
+
 function colourCall(name: string, args: Value[], sets: Map<string, Value[]>, enums: Map<string, string>): Value | undefined {
-  if (name === "all") {
-    const csName = args[0];
-    const d = typeof csName === "string" ? sets.get(csName) : undefined;
-    if (!d) throw new ExprError("all() needs a colour set name");
-    return new Multiset(d.map((v) => [v, 1]));
-  }
+  const given = (cs: Value | undefined): Value[] => {
+    const d = typeof cs === "string" ? sets.get(cs) : undefined;
+    if (!d) throw new ExprError(`${name}() needs a colour set name`);
+    return d;
+  };
+  if (name === "all") return new Multiset(given(args[0]).map((v) => [v, 1]));
+  if (name === "elemOf") return args[0] !== undefined && domainKeys(given(args[1])).has(valueKey(args[0]));
   if (name === "succ" || name === "pred") {
+    // The neighbour in the colour set given, else in the set an enumeration value belongs to; the
+    // last value is followed by the first. A number without a set just counts on.
     const v = args[0];
     const step = name === "succ" ? 1 : -1;
-    if (typeof v === "string" && enums.has(v)) {
-      const d = sets.get(enums.get(v)!)!;
-      const i = d.indexOf(v);
-      return d[(i + step + d.length) % d.length];
-    }
-    return num(v) + step;
+    if (args.length < 2 && !(typeof v === "string" && enums.has(v))) return num(v) + step;
+    const set = args.length > 1 ? args[1] : enums.get(v as string)!;
+    const d = typeof set === "string" ? sets.get(set) : undefined;
+    if (!d?.length) throw new ExprError(`${name}(${showValue(v)}) needs colour set ${showValue(set)}, which must be declared before it is used`);
+    const i = domainKeys(d).get(valueKey(v));
+    if (i === undefined) throw new ExprError(`${showValue(v)} is not in colour set ${showValue(set)}`);
+    return d[(i + step + d.length) % d.length];
   }
   return undefined;
 }
 
+/** The places of a compiled net by name; envFor needs them for every evaluation. */
+const placesByNameOf = new WeakMap<CompiledNet, Map<string, CPlace>>();
+function placeNamed(cn: CompiledNet, name: string): CPlace | undefined {
+  let byName = placesByNameOf.get(cn);
+  if (!byName) placesByNameOf.set(cn, (byName = new Map(cn.places.map((p) => [p.name, p]))));
+  return byName.get(name);
+}
+
+/** Whether the weight of an arc names a place, itself or in a function it calls. */
+const byMarking = new WeakMap<CArc, boolean>();
+function dependsOnMarking(cn: CompiledNet, a: CArc): boolean {
+  let yes = byMarking.get(a);
+  if (yes === undefined) {
+    yes = !!a.expr && [...namesUsed(a.expr, cn.functions)].some((n) => !cn.constants.has(n) && !cn.enumValues.has(n) && !cn.colourSets.has(n) && !!placeNamed(cn, n));
+    byMarking.set(a, yes);
+  }
+  return yes;
+}
+
 /** Environment for evaluating an expression under a binding at a marking. */
 export function envFor(cn: CompiledNet, binding: Binding, marking?: Marking): EvalEnv {
-  const placesByName = new Map(cn.places.map((p) => [p.name, p]));
   return {
     lookup(name) {
-      if (name in binding) return binding[name];
+      if (Object.prototype.hasOwnProperty.call(binding, name)) return binding[name];
       const c = cn.constants.get(name);
       if (c !== undefined) return c;
       if (cn.enumValues.has(name)) return name;
       if (name === DOT) return DOT;
+      // Colour set names evaluate to themselves so all(ColourSet) works, also beside a place of that name.
+      if (cn.colourSets.has(name)) return name;
       if (marking) {
-        const p = placesByName.get(name);
+        const p = placeNamed(cn, name);
         if (p) {
           const m = marking[p.slot];
           return cn.coloured ? m : m.size;
         }
       }
-      // Colour set names evaluate to themselves so all(ColourSet) works.
-      if (cn.colourSets.has(name)) return name;
       return undefined;
     },
     call: (name, args) => colourCall(name, args, cn.colourSets, cn.enumValues),
+    position: (name) => positionOf(name, cn.colourSets, cn.enumValues),
     functions: cn.functions,
   };
 }
@@ -765,16 +909,30 @@ function arcMultiset(cn: CompiledNet, a: CArc, binding: Binding, marking: Markin
       throw new ExprError(`Arc weight must be a whole number, got ${n}`);
     return Multiset.of(DOT, n);
   }
-  return dotAware(v, a.place);
+  return colouredTokens(v, a.place);
 }
 
-/** On a place whose colour set is just {dot}, a plain number n means n`dot. */
-function dotAware(v: Value, place: CPlace): Multiset {
+/**
+ * The tokens a value stands for on a coloured place. On a place whose colour set is just {dot}, a
+ * plain number n means n`dot. Only a continuous place holds other than whole amounts.
+ */
+export function colouredTokens(v: Value, place: CPlace): Multiset {
+  let m: Multiset;
   if (typeof v === "number" && place.domain?.length === 1 && place.domain[0] === DOT) {
-    if (!Number.isInteger(v) || v < 0) throw new ExprError("Token count must be a whole number");
-    return Multiset.of(DOT, v);
-  }
-  return toMultiset(v);
+    if (v < 0 || !Number.isFinite(v)) throw new ExprError(place.continuous ? "The amount of tokens must be a number of zero or more" : "Token count must be a whole number");
+    m = Multiset.of(DOT, v);
+  } else m = toMultiset(v);
+  if (!place.continuous)
+    for (const [c, n] of m.entries()) if (!Number.isInteger(n)) throw new ExprError(`${n}\`${showValue(c)}: the number of tokens of a colour must be a whole number`);
+  return m;
+}
+
+/** The keys of a colour set's values with their positions, worked out once: large sets are checked for every binding. */
+const keysOf = new WeakMap<Value[], ReadonlyMap<string, number>>();
+function domainKeys(domain: Value[]): ReadonlyMap<string, number> {
+  let keys = keysOf.get(domain);
+  if (!keys) keysOf.set(domain, (keys = new Map(domain.map((v, i) => [valueKey(v), i]))));
+  return keys;
 }
 
 export function parseMarking(cn: CompiledNet, src: string, place: CPlace): Multiset {
@@ -787,9 +945,9 @@ export function parseMarking(cn: CompiledNet, src: string, place: CPlace): Multi
       throw new ExprError(place.continuous ? "Marking must be a number of zero or more" : "Marking must be a whole number");
     return Multiset.of(DOT, n);
   }
-  const m = dotAware(v, place);
+  const m = colouredTokens(v, place);
   if (place.domain) {
-    const keys = new Set(place.domain.map(valueKey));
+    const keys = domainKeys(place.domain);
     for (const [c] of m.entries())
       if (!keys.has(valueKey(c))) throw new ExprError(`${showValue(c)} is not in colour set ${place.colourSet}`);
   }
@@ -805,27 +963,52 @@ function exceedsCapacity(m: Multiset, capacity: number): boolean {
 export function initialMarking(cn: CompiledNet): Marking {
   const m: Marking = Array.from({ length: cn.slotCount }, () => new Multiset());
   const filled = new Set<number>();
+  const source = new Map(cn.net.places.map((p) => [p.id, p.marking]));
   for (const p of cn.places) {
     if (filled.has(p.slot)) continue;
-    const src = cn.net.places.find((x) => x.id === p.id)!.marking;
     try {
-      m[p.slot] = parseMarking(cn, src, p);
+      m[p.slot] = parseMarking(cn, source.get(p.id)!, p);
       filled.add(p.slot);
     } catch {
       // Reported by compile().
     }
   }
-  return m;
+  const { modulus } = cn;
+  return modulus ? m.map((ms) => Multiset.of(DOT, ms.size % modulus)) : m;
 }
 
 interface Effect {
   consume: Map<number, Multiset>;
   produce: Map<number, Multiset>;
-  reset: Set<number>;
+  /** Places that lose their tokens: those of the given colours, or all of them. */
+  reset: Map<number, Value[] | "all">;
 }
 
 function addTo(map: Map<number, Multiset>, slot: number, ms: Multiset) {
   map.set(slot, (map.get(slot) ?? new Multiset()).plus(ms));
+}
+
+/** The colours a reset arc empties: those its inscription names in a coloured net, else all. */
+function resetColours(cn: CompiledNet, a: CArc, binding: Binding, M: Marking): Value[] | "all" {
+  return cn.coloured && a.expr ? arcMultiset(cn, a, binding, M).entries().map(([c]) => c) : "all";
+}
+
+function emptied(ms: Multiset, colours: Value[] | "all"): Multiset {
+  if (colours === "all") return new Multiset();
+  return colours.reduce<Multiset>((rest, c) => rest.minus(Multiset.of(c, rest.count(c))), ms);
+}
+
+/** The test of an equal arc: colour by colour, and an arc without tokens asks for an empty place. */
+function holdsExactly(cn: CompiledNet, have: Multiset, ms: Multiset): boolean {
+  if (!cn.coloured || !ms.size) return have.size === ms.size;
+  return ms.entries().every(([c, n]) => have.count(c) === n);
+}
+
+/** The first colour among some tokens that is not in the colour set of a place. */
+function strayColour(ms: Multiset, place: CPlace): Value | undefined {
+  if (!place.domain) return undefined;
+  const keys = domainKeys(place.domain);
+  return ms.entries().find(([c]) => !keys.has(valueKey(c)))?.[0];
 }
 
 /**
@@ -834,13 +1017,15 @@ function addTo(map: Map<number, Multiset>, slot: number, ms: Multiset) {
  */
 function effectOf(cn: CompiledNet, t: CTransition, binding: Binding, M: Marking): Effect | null {
   if (t.guard && !bool(evaluate(t.guard, envFor(cn, binding, M)))) return null;
-  const eff: Effect = { consume: new Map(), produce: new Map(), reset: new Set() };
+  const eff: Effect = { consume: new Map(), produce: new Map(), reset: new Map() };
   const need = new Map<number, Multiset>();
   for (const a of t.inputs) {
     const slot = a.place.slot;
     const have = M[slot];
     if (a.arc.kind === "reset") {
-      eff.reset.add(slot);
+      const colours = resetColours(cn, a, binding, M);
+      const before = eff.reset.get(slot) ?? [];
+      eff.reset.set(slot, colours === "all" || before === "all" ? "all" : [...before, ...colours]);
       continue;
     }
     if (a.arc.kind === "modifier") continue;
@@ -855,32 +1040,30 @@ function effectOf(cn: CompiledNet, t: CTransition, binding: Binding, M: Marking)
         break;
       case "inhibitor":
         // Blocked if, for some colour c on the arc, the place holds at least that many c tokens.
-        // With an empty inscription the arc has no effect.
+        // An arc without tokens has no effect, unless its weight only became 0 in this marking.
         for (const [c, n] of ms.entries()) if (have.count(c) >= n) return null;
+        if (!ms.size && dependsOnMarking(cn, a)) return null;
         break;
       case "equal":
-        if (cn.coloured ? !have.equals(ms) : have.size !== ms.size) return null;
+        if (!holdsExactly(cn, have, ms)) return null;
         break;
     }
   }
   if (!cn.modulus) for (const [slot, ms] of need) if (!ms.leq(M[slot])) return null;
   for (const a of t.outputs) {
     const ms = arcMultiset(cn, a, binding, M);
-    if (cn.coloured && a.place.domain) {
-      const keys = new Set(a.place.domain.map(valueKey));
-      for (const [c] of ms.entries())
-        if (!keys.has(valueKey(c))) throw new ExprError(`${t.name} would put ${showValue(c)} into ${a.place.name}, which is not in ${a.place.colourSet}`);
-    }
+    // As in Snoopy, a binding that would put a colour on a place that cannot hold it is not enabled.
+    if (cn.coloured && strayColour(ms, a.place) !== undefined) return null;
     addTo(eff.produce, a.place.slot, ms);
   }
   if (cn.modulus) return eff;
-  // Capacity check on the resulting marking.
-  const next = apply(M, eff);
+  // Capacity check on the resulting marking, which is only worked out if there is a capacity.
+  let next: Marking | undefined;
   for (const slot of eff.produce.keys()) {
-    for (const p of cn.slotPlaces[slot]) {
-      if (p.capacity === undefined) continue;
-      const m = next[slot];
-      if (cn.coloured ? exceedsCapacity(m, p.capacity) : m.size > p.capacity) return null;
+    for (const { capacity } of cn.slotPlaces[slot]) {
+      if (capacity === undefined) continue;
+      const m = (next ??= apply(M, eff))[slot];
+      if (cn.coloured ? exceedsCapacity(m, capacity) : m.size > capacity) return null;
     }
   }
   return eff;
@@ -889,47 +1072,72 @@ function effectOf(cn: CompiledNet, t: CTransition, binding: Binding, M: Marking)
 function apply(M: Marking, eff: Effect): Marking {
   const next = M.slice();
   for (const [slot, ms] of eff.consume) next[slot] = next[slot].minus(ms);
-  for (const slot of eff.reset) next[slot] = new Multiset();
+  for (const [slot, colours] of eff.reset) next[slot] = emptied(next[slot], colours);
   for (const [slot, ms] of eff.produce) next[slot] = next[slot].plus(ms);
   return next;
 }
 
-/** Candidate values for each variable, pruned by the tokens available on simple input arcs. */
-function candidates(t: CTransition, M: Marking): { name: string; values: Value[] }[] {
+/**
+ * The places of a variable in the colour an inscription term asks for: [] for the term x itself,
+ * [0] for x in (x,y). Other terms, such as x + 1, say nothing about the variable.
+ */
+function positions(term: Expr, name: string): number[][] {
+  if (term.k === "id") return term.name === name ? [[]] : [];
+  if (term.k !== "tuple") return [];
+  return term.items.flatMap((e, i) => positions(e, name).map((path) => [i, ...path]));
+}
+
+/** Candidate values for each variable, pruned by the tokens available on the input arcs. */
+function candidates(cn: CompiledNet, t: CTransition, M: Marking): { name: string; values: Value[] }[] {
+  // The term n`x needs a token of colour x only if n is not zero, whatever the other variables are.
+  const needsToken = (n: Expr) => {
+    if (n.k === "num") return n.v > 0;
+    const used = identifiers(n);
+    if (t.variables.some((v) => used.has(v.name))) return false;
+    try {
+      return num(evaluate(n, envFor(cn, {}, M))) > 0;
+    } catch {
+      return false;
+    }
+  };
+  /** The colours an inscription asks for, whatever the binding is. */
+  const terms = (e: Expr): Expr[] => {
+    if (e.k === "bin" && e.op === "++") return [...terms(e.l), ...terms(e.r)];
+    if (e.k === "bin" && e.op === "`") return needsToken(e.l) ? [e.r] : [];
+    return [e];
+  };
+  const wanted = t.inputs.flatMap((a) =>
+    a.expr && (a.arc.kind === "normal" || a.arc.kind === "read") ? terms(a.expr).map((term) => ({ slot: a.place.slot, term })) : [],
+  );
   return t.variables.map(({ name, domain }) => {
     let values = domain;
-    for (const a of t.inputs) {
-      if (a.arc.kind !== "normal" && a.arc.kind !== "read") continue;
-      const e = a.expr;
-      const isVar =
-        (e?.k === "id" && e.name === name) || (e?.k === "bin" && e.op === "`" && e.r.k === "id" && e.r.name === name);
-      if (!isVar) continue;
-      const present = new Set(M[a.place.slot].entries().map(([c]) => valueKey(c)));
-      values = values.filter((v) => present.has(valueKey(v)));
-    }
+    for (const { slot, term } of wanted)
+      for (const path of positions(term, name)) {
+        const present = new Set<string>();
+        for (const [c] of M[slot].entries()) {
+          let v: Value | undefined = c;
+          for (const i of path) v = Array.isArray(v) ? v[i] : undefined;
+          if (v !== undefined) present.add(valueKey(v));
+        }
+        values = values.filter((v) => present.has(valueKey(v)));
+      }
     return { name, values };
   });
 }
 
-function* bindings(vars: { name: string; values: Value[] }[]): Generator<Binding> {
-  const n = vars.length;
-  if (n === 0) {
-    yield {};
-    return;
-  }
-  if (vars.some((v) => v.values.length === 0)) return;
-  const idx = new Array(n).fill(0);
-  while (true) {
-    const b: Binding = {};
-    for (let i = 0; i < n; i++) b[vars[i].name] = vars[i].values[idx[i]];
-    yield b;
-    let i = n - 1;
-    while (i >= 0 && ++idx[i] === vars[i].values.length) idx[i--] = 0;
-    if (i < 0) return;
-  }
+/** The guards of the transitions, prepared for the search. */
+const guardPlans = new WeakMap<CTransition, GuardPlan>();
+function planOf(cn: CompiledNet, t: CTransition): GuardPlan {
+  let plan = guardPlans.get(t);
+  if (!plan) guardPlans.set(t, (plan = guardPlan(t.guard, t.variables.map((v) => v.name), cn.functions)));
+  return plan;
 }
 
+/** Most bindings checked against the marking, and most values tried to find them. */
 const MAX_BINDINGS = 10_000;
+const MAX_VALUES_TRIED = 200_000;
+
+const TOO_MANY = "Too many bindings to check; showing the first ones";
 
 interface EnabledResult {
   bindings: Binding[];
@@ -941,11 +1149,13 @@ export function enabledBindings(cn: CompiledNet, tIndex: number, M: Marking): En
   const t = cn.transitions[tIndex];
   const out: Binding[] = [];
   try {
-    let tried = 0;
-    for (const b of bindings(candidates(t, M))) {
-      if (++tried > MAX_BINDINGS) return { bindings: out, error: "Too many bindings to check; showing the first ones" };
+    let checked = 0;
+    const budget = { checks: MAX_VALUES_TRIED };
+    for (const b of searchBindings(planOf(cn, t), candidates(cn, t, M), (binding) => envFor(cn, binding, M), budget)) {
+      if (++checked > MAX_BINDINGS) return { bindings: out, error: TOO_MANY };
       if (effectOf(cn, t, b, M)) out.push(b);
     }
+    if (budget.checks < 0) return { bindings: out, error: TOO_MANY };
   } catch (e) {
     return { bindings: out, error: (e as Error).message };
   }
@@ -960,7 +1170,8 @@ export function enabledBindings(cn: CompiledNet, tIndex: number, M: Marking): En
 export function disabledReasons(cn: CompiledNet, tIndex: number, M: Marking): string[] {
   const t = cn.transitions[tIndex];
   try {
-    if (enabledBindings(cn, tIndex, M).bindings.length) return [];
+    const checked = enabledBindings(cn, tIndex, M);
+    if (checked.bindings.length) return [];
     const show = (m: Multiset) => (cn.coloured ? m.toString() : String(m.size));
     const tokens = (n: number) => `${n} token${n === 1 ? "" : "s"}`;
     const reasonsFor = (binding: Binding): string[] => {
@@ -981,7 +1192,8 @@ export function disabledReasons(cn: CompiledNet, tIndex: number, M: Marking): st
               out.push(`the inhibitor arc from ${a.place.name} blocks it: ${a.place.name} has ${cn.coloured ? `${have.count(c)} of ${showValue(c)}` : tokens(have.size)}, it must have fewer than ${n}`);
               break;
             }
-        } else if (a.arc.kind === "equal" && (cn.coloured ? !have.equals(ms) : have.size !== ms.size))
+          if (!ms.size && dependsOnMarking(cn, a)) out.push(`the inhibitor arc from ${a.place.name} blocks it: its weight is 0 in this marking`);
+        } else if (a.arc.kind === "equal" && !holdsExactly(cn, have, ms))
           out.push(`${a.place.name} has ${cn.coloured ? show(have) || "no tokens" : tokens(have.size)}, the equal arc needs exactly ${show(ms)}`);
       }
       if (!cn.modulus)
@@ -989,11 +1201,16 @@ export function disabledReasons(cn: CompiledNet, tIndex: number, M: Marking): st
           const have = M[place.slot];
           if (!ms.leq(have)) out.push(`${place.name} has ${cn.coloured ? show(have) || "no tokens" : tokens(have.size)}, needs ${cn.coloured ? show(ms) : ms.size}`);
         }
+      if (!out.length && cn.coloured)
+        for (const a of t.outputs) {
+          const c = strayColour(arcMultiset(cn, a, binding, M), a.place);
+          if (c !== undefined) out.push(`it would put ${showValue(c)} into ${a.place.name}, which is not in ${a.place.colourSet}`);
+        }
       if (!out.length && !cn.modulus) {
-        // Every input condition holds, so firing must overfill a place with a capacity.
+        // Every other condition holds, so firing must overfill a place with a capacity.
         const next = M.slice();
         for (const { place, ms } of need.values()) next[place.slot] = next[place.slot].minus(ms);
-        for (const a of t.inputs) if (a.arc.kind === "reset") next[a.place.slot] = new Multiset();
+        for (const a of t.inputs) if (a.arc.kind === "reset") next[a.place.slot] = emptied(next[a.place.slot], resetColours(cn, a, binding, M));
         for (const a of t.outputs) next[a.place.slot] = next[a.place.slot].plus(arcMultiset(cn, a, binding, M));
         for (const a of t.outputs)
           for (const p of cn.slotPlaces[a.place.slot]) {
@@ -1005,12 +1222,13 @@ export function disabledReasons(cn: CompiledNet, tIndex: number, M: Marking): st
       return out;
     };
     if (!t.variables.length) return reasonsFor({});
-    const cands = candidates(t, M);
+    const cands = candidates(cn, t, M);
     const empty = cands.filter((v) => !v.values.length).map((v) => v.name);
     if (empty.length) return [`no tokens on its input places give a value for ${empty.join(", ")}`];
-    const all = [...bindings(cands)];
-    if (all.length === 1) return reasonsFor(all[0]);
-    return [`none of its ${all.length} bindings satisfies the guard and the arcs`];
+    const count = cands.reduce((n, v) => n * v.values.length, 1);
+    if (count === 1) return reasonsFor(Object.fromEntries(cands.map((v) => [v.name, v.values[0]])));
+    if (checked.error === TOO_MANY) return [`it has ${count} bindings; none of those checked satisfies the guard and the arcs`];
+    return [checked.error ?? `none of its ${count} bindings satisfies the guard and the arcs`];
   } catch (e) {
     return [(e as Error).message];
   }
@@ -1027,7 +1245,7 @@ export function fire(cn: CompiledNet, tIndex: number, binding: Binding, M: Marki
 function applyModulo(M: Marking, eff: Effect, m: number): Marking {
   const next = M.slice();
   const mod = (n: number) => ((n % m) + m) % m;
-  const slots = new Set([...eff.consume.keys(), ...eff.produce.keys(), ...eff.reset]);
+  const slots = new Set([...eff.consume.keys(), ...eff.produce.keys(), ...eff.reset.keys()]);
   for (const slot of slots) {
     let n = eff.reset.has(slot) ? 0 : M[slot].size - (eff.consume.get(slot)?.size ?? 0);
     n += eff.produce.get(slot)?.size ?? 0;
@@ -1046,8 +1264,9 @@ export function showTokens(cn: CompiledNet, m: Multiset): string {
   return cn.coloured ? m.toString() : String(m.size);
 }
 
+/** A text that is the same for equal markings and different for different ones. */
 export function markingKey(M: Marking): string {
-  return M.map((m) => m.toString()).join("|");
+  return M.map((m) => m.key()).join("|");
 }
 
 export { TEST_ARC_KINDS };

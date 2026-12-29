@@ -56,7 +56,7 @@ The tab has three columns:
 
 | Column | Contents |
 | --- | --- |
-| History (N steps) | Every marking so far, starting with *Initial marking*, labelled with the transition that led to it. Click an entry to go back to it. |
+| History (N steps) | Every marking so far, starting with *Initial marking*, labelled with the transition that led to it. Click an entry to go back to it. In a long game the list shows the 250 steps before and after the current one and says how many more there are; click that line to move on. After 20,000 steps the older half is dropped, but the initial marking stays. |
 | Enabled (N) | A button for each enabled transition and binding (up to 200). Below it, **Cannot fire (N)** lists every other transition with the reason it is blocked (open by default when nothing can fire); click one to find it on the canvas. Timed nets show their clocks instead. |
 | Marking | The current marking of every place. Click a row to select the place on the canvas. |
 
@@ -107,7 +107,7 @@ The trail is rebuilt from the history, so stepping back and forward moves it too
 
 In a coloured net, places show their tokens as multisets (for example ``2`red++blue``), and the **Enabled** list has one button per transition and binding, written like `T1 <x=red, y=2>`. Clicking a transition on the canvas fires it directly when it has one enabled binding; with several, a **Choose a binding** popup lists them. Random firing picks a binding at random among all enabled ones.
 
-A transition may only put colours into a place that belong to the place's colour set. Otherwise firing stops with an error such as "T would put 4 into P, which is not in Num".
+A transition may only put colours into a place that belong to the place's colour set. A binding that would do otherwise is not enabled, as in Snoopy; the reason given is, for example, "it would put 4 into P, which is not in Num".
 
 ### The timed token game
 
@@ -148,7 +148,7 @@ Rates use the transitions' rate functions and the constants in the declarations 
 | ODE solver | Adaptive (Dormand–Prince) | | continuous and hybrid | See [Continuous simulation](#continuous-simulation). |
 | Seed | random | whole number | stochastic and hybrid | The same seed gives the same result. Leave it empty for a different result each time. |
 
-Settings and the last result are kept while you switch tabs or play the token game. They are reset when another model is opened.
+Settings and the last result are kept while you switch tabs or play the token game, and a simulation that is running goes on. They are reset when another model is opened.
 
 The simulator checks its settings before it starts, so a mistyped value fails at once with a clear message instead of
 running for a long time or running out of memory. Times, tolerances and step sizes must be finite numbers (and step
@@ -163,7 +163,7 @@ The legend on the right controls what is drawn:
 - **Places** shows the marking of each place over time (tokens, or amount in continuous nets).
 - **Transitions** shows, for discrete transitions, the number of firings in each output interval, and for continuous transitions the flow (flux) at each output time.
 - **Observers** shows the [observers](#observers), when there are any.
-- **Log scale** uses a logarithmic y axis.
+- **Log scale** uses a logarithmic y axis. Values of 0 have no place on it, so a curve has a gap where it is 0.
 - **Totals** / **Per colour** (coloured classes) shows each place summed over its colours, or one curve per colour.
 - **All** / **None** and the checkboxes show or hide curves.
 
@@ -199,7 +199,8 @@ A continuous net is a system of ordinary differential equations: each place's am
 
 Details:
 
-- A continuous transition flows only while all its continuous input places hold a positive amount; read, inhibitor and equal arcs act as thresholds.
+- A continuous transition flows only while all its continuous input places hold a positive amount; an empty place still passes on what flows into it. Read, inhibitor and equal arcs act as thresholds.
+- Capacities do not stop a flow; a message names the places concerned.
 - **Fixed** places keep their amount.
 - Amounts that would become slightly negative through numerical error are set to 0.
 - If an adaptive solver needs ever smaller steps, the run stops with "Step size too small at time …; the system may be stiff (try the rosenbrock solver)". Choose **Stiff (Rosenbrock)** in that case.
@@ -234,16 +235,20 @@ Observers add computed curves to the plot. Declare them in the declarations (see
 
 In coloured nets an observer's place or transition names stand for the sum over all their colours or bindings.
 
+In the rate of a coloured transition, the name of a place stands for the tokens of the colours that the arcs between that place and the transition name in the binding at hand, or for all its tokens when no arc names a colour.
+
 ### Exporting results
 
 - **Export CSV** saves all curves as comma-separated values: a `Time` column, then one column per place, transition and observer (observers last). For coloured nets both the totals and the per-colour curves are included. For fuzzy nets the peak trajectory is written; the bands are not.
 - **Save image** saves the plot as it is shown, as an SVG image.
 
+In the CSV file, a name that starts with `=`, `+`, `-` or `@` gets an apostrophe in front, so that spreadsheet programs show it as text and do not run it as a formula.
+
 ## Unfolding
 
 **Analyse > Unfold to an uncoloured net** turns a coloured net into an equivalent uncoloured net and opens it as a new, unsaved model named "… (unfolded)":
 
-- every place of colour set $C$ becomes one place per colour, named `P_colour` (for example `Buffer_red`; tuples become `Buffer_1_a`); places of the `Dot` set keep their names;
+- every place of colour set $C$ becomes one place per colour, named `P_colour` (for example `Buffer_red`; tuples become `Buffer_1_a`); places of the `Dot` set keep their names, and a number is added to a name that is already taken;
 - every transition becomes one transition per binding of its variables that satisfies its guard, named `T_value1_value2`;
 - inscriptions become plain weights, rates have their variables replaced by values, and observers become sums over the instances.
 
@@ -255,6 +260,6 @@ In coloured nets an observer's place or transition names stand for the sum over 
 | APN | Extended net |
 | T-APN | Place/transition net |
 
-At most 100,000 bindings are examined per transition. If the unfolded net has 400 nodes or fewer, it is laid out automatically. A message reports the size: "Unfolded into N places and M transitions". If the current model has unsaved changes, Donwinne asks before replacing it.
+The unfolded net may have at most 500,000 places, transitions and arcs in all; a larger one is refused before it is built. If it has 400 nodes or fewer, it is laid out automatically. A message reports the size: "Unfolded into N places and M transitions". If the current model has unsaved changes, Donwinne asks before replacing it.
 
 The same unfolding is used behind the scenes to simulate coloured nets with rates and to analyse coloured nets (see [Analysis](analysis.md#how-the-analysis-sees-a-net)).

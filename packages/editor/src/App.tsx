@@ -5,8 +5,9 @@ import { PropsSheet } from "./PropsSheet";
 import { PropertiesPanel } from "./PropertiesPanel";
 import { BottomPanel } from "./BottomPanel";
 import { useSimulationRunner, stepRandom } from "./simulation";
-import { cmdTransform, cmdUnfold, cmdExport, cmdExportPng, cmdExportPnml, cmdExportSvg, cmdImport, cmdImportPnml, cmdNew, cmdOpen, cmdPrint, cmdSave, openText } from "./fileOps";
+import { cmdTransform, cmdUnfold, cmdExport, cmdImport, cmdImportPnml, cmdNew, cmdOpen, cmdPrint, cmdSave, openFile, openText } from "./fileOps";
 import { Dialogs } from "./Dialogs";
+import { ErrorBoundary } from "./ErrorBoundary";
 import { Splitter } from "./Overlays";
 import { UpdateBanner } from "./UpdateBanner";
 import { ReadOnlyBanner } from "./ReadOnlyBanner";
@@ -36,9 +37,11 @@ import {
 } from "./store";
 import { spacePan, zoomBy, zoomToSelection } from "./Canvas";
 import { MenuCommand, desktop } from "./platform";
+import { commandOf } from "./shortcuts";
 import { propsDocked, useScreenClass, useVisualViewport } from "./responsive";
 import { ArcKind, arcKindsFor, isAmbient, isFaultTree } from "@pns/core";
 import { cmdConstructTapn, fireMaximalStep, openAmbientDialog } from "./ambient";
+import { sectionOf } from "./docs/content";
 import { openDocs } from "./docs/DocsDialog";
 
 function isTyping(e: KeyboardEvent) {
@@ -63,7 +66,17 @@ function inControl(e: KeyboardEvent) {
 
 const ARC_KEYS: Record<string, ArcKind> = { "1": "normal", "2": "read", "3": "inhibitor", "4": "reset", "5": "equal", "6": "modifier" };
 
+/** Commands that work on the net itself. A window in front of it takes their keys, or none does. */
+const ON_THE_NET = new Set<MenuCommand>(["undo", "redo", "delete", "duplicate", "select-all", "group", "layout"]);
+
+/** Whether a window covers the net. The find box leaves it in view. */
+function covered(): boolean {
+  const { dialog } = useStore.getState();
+  return !!dialog && dialog !== "search";
+}
+
 export function runCommand(c: MenuCommand) {
+  if (ON_THE_NET.has(c) && covered()) return;
   switch (c) {
     case "new-pt":
       return cmdNew("pt");
@@ -80,11 +93,11 @@ export function runCommand(c: MenuCommand) {
     case "import-pnml":
       return cmdImportPnml();
     case "export-pnml":
-      return cmdExportPnml();
+      return cmdExport("pnml");
     case "export-svg":
-      return cmdExportSvg();
+      return cmdExport("svg");
     case "export-png":
-      return cmdExportPng();
+      return cmdExport("png");
     case "undo":
       return undo();
     case "redo":
@@ -165,6 +178,14 @@ export function runCommand(c: MenuCommand) {
 }
 
 export function App() {
+  return (
+    <ErrorBoundary>
+      <Editor />
+    </ErrorBoundary>
+  );
+}
+
+function Editor() {
   const toast = useStore((s) => s.toast);
   const theme = useStore((s) => s.theme);
   const dirty = useStore((s) => s.dirty);
@@ -185,7 +206,6 @@ export function App() {
     });
   }, [theme]);
 
-  // The desktop shell follows the edition: its menus, and where updates come from.
   // The desktop shell's native menus follow the edition.
   const edition = useStore((s) => s.edition);
   useEffect(() => {
@@ -225,36 +245,34 @@ export function App() {
     };
   }, []);
 
-  // Keyboard shortcuts. In the desktop app the menu accelerators handle the Ctrl/Cmd ones.
+  // A link to a section of the documentation, as copied there.
+  useEffect(() => {
+    const follow = () => {
+      const at = sectionOf(location.hash);
+      if (!at) return;
+      history.replaceState(null, "", location.pathname + location.search);
+      openDocs(at.page, at.anchor);
+    };
+    follow();
+    window.addEventListener("hashchange", follow);
+    return () => window.removeEventListener("hashchange", follow);
+  }, []);
+
+  // Keyboard shortcuts. The desktop app's menu shows them too, but a key taken here never gets there.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      const mod = e.ctrlKey || e.metaKey;
       const s = useStore.getState();
-      if (mod) {
+      if (e.ctrlKey || e.metaKey) {
         const k = e.key.toLowerCase();
-        if (desktop() && ["n", "o", "s", "z", "y", "a", "p", "d", "f", "g", "l"].includes(k)) {
-          if (k === "a" && isTyping(e)) return;
+        // Text keeps these keys: in a field, or in a window in front of the net.
+        if ((isTyping(e) || covered()) && ["z", "y", "a", "c", "x", "v"].includes(k)) return;
+        const command = commandOf(k, e.shiftKey);
+        if (command) {
           e.preventDefault();
-          return; // handled by the native menu
-        }
-        if (isTyping(e) && ["z", "y", "a", "c", "x", "v"].includes(k)) return;
-        if (k === "s") (e.preventDefault(), cmdSave(e.shiftKey));
-        else if (k === "n") (e.preventDefault(), useStore.setState({ dialog: "new" }));
-        else if (k === "p") (e.preventDefault(), cmdPrint());
-        else if (k === "d") (e.preventDefault(), s.mode === "edit" && duplicateSelection());
-        else if (k === "f") (e.preventDefault(), useStore.setState({ dialog: "search" }));
-        else if (k === "g") (e.preventDefault(), s.mode === "edit" && groupIntoSubnet("transition"));
-        else if (k === "l") (e.preventDefault(), void autoLayout());
-        else if (k === "o") (e.preventDefault(), cmdOpen());
-        else if (k === "z") (e.preventDefault(), e.shiftKey ? redo() : undo());
-        else if (k === "y") (e.preventDefault(), redo());
-        else if (k === "a") (e.preventDefault(), selectAll());
-        else if (k === "c") copySelection();
+          void runCommand(command);
+        } else if (k === "c") copySelection();
         else if (k === "x") s.mode === "edit" && cutSelection();
         else if (k === "v") s.mode === "edit" && paste();
-        else if (k === "=" || k === "+") (e.preventDefault(), zoomBy(1.25));
-        else if (k === "-") (e.preventDefault(), zoomBy(1 / 1.25));
-        else if (k === "0") (e.preventDefault(), requestFit());
         return;
       }
       if (e.key === "F1") {
@@ -350,7 +368,7 @@ export function App() {
       const f = e.dataTransfer?.files?.[0];
       if (!f) return;
       if (useStore.getState().dirty && !window.confirm("Discard unsaved changes?")) return;
-      openText(await f.text(), f.name);
+      await openFile(f);
     };
     window.addEventListener("dragover", over);
     window.addEventListener("drop", drop);

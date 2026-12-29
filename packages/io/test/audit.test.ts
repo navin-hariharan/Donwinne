@@ -172,6 +172,23 @@ describe("round trips of random nets", () => {
         expect(pm(back), ctx).toEqual(pm(net));
         const tm = (n: Net) => n.transitions.map((t) => [t.name, t.rate ?? "", t.interval ?? null, t.kind ?? defaultTransitionKind(n.netClass) ?? null]).sort();
         expect(tm(back), ctx).toEqual(tm(net));
+        if (c === "modulo") {
+          // Snoopy has one undirected edge between a place and a transition: what firing adds, modulo m.
+          const m = net.modulus ?? 2;
+          const added = (n: Net) => {
+            const nm = byName(n);
+            const out = new Map<string, number>();
+            for (const x of n.arcs) {
+              const input = n.places.some((p) => p.id === x.source);
+              const key = JSON.stringify(input ? [nm.get(x.source), nm.get(x.target)] : [nm.get(x.target), nm.get(x.source)]);
+              const w = Number(x.inscription === "k" ? net.declarations.constants[0].value : x.inscription);
+              out.set(key, (out.get(key) ?? 0) + (input ? -w : w));
+            }
+            return [...out].map(([k, w]) => [k, ((w % m) + m) % m]).sort();
+          };
+          expect(added(back), ctx).toEqual(added(net));
+          continue;
+        }
         const am = (n: Net) => {
           const nm = byName(n);
           return n.arcs.map((x) => [nm.get(x.source), nm.get(x.target), x.kind, x.kind === "reset" ? "" : x.inscription]).sort();
@@ -201,9 +218,12 @@ describe("round trips of random nets", () => {
         const ordered = <T extends { id: string }>(xs: T[], key: (x: T) => number) => xs.map((x, i) => ({ x, i })).sort((a, b) => key(a.x) - key(b.x) || a.i - b.i).map((e) => e.x);
         const pi = (n: Net) => new Map(ordered(n.places, (p) => (n.netClass === "hybrid" && p.continuous ? 1 : 0)).map((p, i) => [p.id, i]));
         const ti = (n: Net) => new Map(ordered(n.transitions, (t) => KO.indexOf(t.kind ?? "stochastic")).map((t, i) => [t.id, i]));
+        // Equal arcs are written as "at least n and less than n + 1", and a pair like that is read as one of them.
+        const pairs = (x: Net["arcs"][number]) => (x.kind === "equal" ? [{ ...x, kind: "read" as const }, { ...x, kind: "inhibitor" as const, inscription: String(Number(x.inscription) + 1) }] : [x]);
         const arcs = (n: Net) =>
           n.arcs
             .filter((x) => x.kind !== "modifier")
+            .flatMap(pairs)
             .map((x) => {
               const P = pi(n);
               const T = ti(n);
@@ -227,6 +247,8 @@ describe("round trips of random nets", () => {
 type Vec = Record<string, number>;
 interface RefTransition {
   name: string;
+  /** The places that it changes. */
+  places?: string[];
   enabled: (m: Vec) => boolean;
   next: (m: Vec) => Vec;
 }
@@ -245,6 +267,7 @@ function parseLola(text: string): RefTransition[] {
     const p = list(m[3]);
     out.push({
       name: m[1],
+      places: [...c, ...p].map(([q]) => q),
       enabled: (v) => c.every(([q, n]) => (v[q] ?? 0) >= n),
       next: (v) => {
         const w = { ...v };
@@ -334,14 +357,19 @@ function parsePrism(text: string): (RefTransition & { rate: (m: Vec) => number }
 }
 
 /** Compares a reference semantics with the core firing rule over every marking reachable within `limit` states. */
-function compareWithCore(net: Net, ref: RefTransition[], ctx: string, limit = 200, rename: (n: string) => string = (n) => n) {
+function compareWithCore(net: Net, ref: RefTransition[], ctx: string, reserved = "", limit = 200) {
   const cn = compile(net);
   if (cn.problems.some((p) => p.severity === "error")) return;
-  const names = assignNames(net);
-  const tName = new Map(cn.transitions.map((t, i) => [i, rename(names.transition.get(t.id)!)]));
+  // Single letters that are words of the format get an underscore.
+  const names = assignNames(net, undefined, new Set(reserved));
+  const tName = new Map(cn.transitions.map((t, i) => [i, names.transition.get(t.id)!]));
   const slotName = new Map<number, string>();
-  for (const p of cn.places) slotName.set(p.slot, rename(names.place.get(p.id)!));
-  const toVec = (M: ReturnType<typeof initialMarking>): Vec => Object.fromEntries([...slotName].map(([s, n]) => [n, M[s].size]));
+  for (const p of cn.places) slotName.set(p.slot, names.place.get(p.id)!);
+  // The free room of a place with a capacity is a place of its own in some formats.
+  const used = new Set(ref.flatMap((t) => t.places ?? []));
+  const rooms = cn.places.filter((p) => p.capacity !== undefined && used.has(`${slotName.get(p.slot)}_free`));
+  const toVec = (M: ReturnType<typeof initialMarking>): Vec =>
+    Object.fromEntries([...[...slotName].map(([s, n]) => [n, M[s].size] as const), ...rooms.map((p) => [`${slotName.get(p.slot)}_free`, p.capacity! - M[p.slot].size] as const)]);
   const byName = new Map(ref.map((t) => [t.name, t]));
   const seen = new Set<string>();
   const queue = [initialMarking(cn)];
@@ -390,7 +418,7 @@ describe("one-way exporters behave like the net", () => {
       net.arcs = net.arcs.filter((a) => a.kind === "normal" || a.kind === "read");
       net.declarations.constants = [];
       for (const a of net.arcs) if (a.inscription === "k") a.inscription = "2";
-      compareWithCore(net, parseLola(exportLola(net)), `seed ${s}`);
+      compareWithCore(net, parseLola(exportLola(net)), `seed ${s}`, "AEFGRUX");
     }
   });
 
@@ -416,7 +444,7 @@ describe("one-way exporters behave like the net", () => {
       for (const x of [...net.places, ...net.transitions]) x.name = x.name.replace(/^A(_*)$/, "Q$1");
       const text = exportPrism(net);
       // Single-letter PRISM keywords get an underscore.
-      compareWithCore(net, parsePrism(text), `seed ${s}\n${text}`, 200, (n) => (/^[ACEFGIPRSUWX]$/.test(n) ? `${n}_` : n));
+      compareWithCore(net, parsePrism(text), `seed ${s}\n${text}`, "ACEFGIPRSUWX");
     }
   });
 });

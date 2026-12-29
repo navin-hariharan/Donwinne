@@ -92,7 +92,8 @@ export function randomNet(seed: number, netClass: NetClass, extraKinds: ArcKind[
 
 export type Arc = { place: string; w: number; kind: ArcKind };
 export interface Plain {
-  places: Map<string, { m: number; cap?: number }>;
+  /** `safe`: what the file says that the place never holds more than. It is a promise and stops nothing. */
+  places: Map<string, { m: number; cap?: number; safe?: number }>;
   transitions: Map<string, { ins: Arc[]; outs: Arc[] }>;
 }
 
@@ -109,3 +110,16 @@ export function fromPlain(p: Plain, netClass: NetClass = "xpt"): Net {
   return net;
 }
 
+/** A state graph without the places that hold the free room of others, which exports add for capacities. */
+export function withoutFreePlaces({ states, edges }: { states: string[]; edges: string[] }): { states: string[]; edges: string[] } {
+  const hide = (s: string) =>
+    s
+      .split(",")
+      .filter((x) => !/^\w+_free=/.test(x))
+      .join(",");
+  const edge = (e: string) => {
+    const [, from, label, to] = /^(.*) -(\w+)-> (.*)$/.exec(e)!;
+    return `${hide(from)} -${label}-> ${hide(to)}`;
+  };
+  return { states: states.map(hide).sort(), edges: edges.map(edge).sort() };
+}

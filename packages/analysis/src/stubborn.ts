@@ -104,12 +104,13 @@ export function stubbornSystem(pt: PTNet, opts: StubbornOptions = {}): Transitio
 
   /** One condition blocking a disabled t at M, as the transitions that could lift it (D2). */
   const scapegoat = (t: number, M: Int32Array): number[] => {
+    // Normal arcs from one place add up; read arcs are tested on their own.
     const need = new Map<number, number>();
     for (const a of ins[t]) {
       const w = a.weight!;
       const have = M[a.place];
       if (a.kind === "normal") need.set(a.place, (need.get(a.place) ?? 0) + w);
-      else if (a.kind === "read") need.set(a.place, Math.max(need.get(a.place) ?? 0, w));
+      else if (a.kind === "read" && have < w) return increasers[a.place];
       else if (a.kind === "inhibitor" && w > 0 && have >= w) return decreasers[a.place];
       else if (a.kind === "equal" && have !== w) return changers[a.place];
     }

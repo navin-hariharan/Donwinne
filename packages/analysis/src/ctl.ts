@@ -85,7 +85,7 @@ type TokKind = "ident" | "num" | "string" | "op" | "eof";
 interface Tok {
   kind: TokKind;
   text: string;
-  /** ident with a colour suffix p[c]. */
+  /** ident or string with a colour suffix: p[c], "odd name"[c]. */
   colour?: string;
   start: number;
   end: number;
@@ -98,6 +98,16 @@ function lex(text: string): Tok[] {
   const toks: Tok[] = [];
   let i = 0;
   const n = text.length;
+  /** Colour suffix p[c], written without a space (E[...] and A[...] are until operators). */
+  const colourSuffix = (tok: Tok, name: string) => {
+    if (text[i] !== "[") return;
+    const close = text.indexOf("]", i + 1);
+    if (close < 0) throw new CtlError("syntax", text, { start: i, end: n }, `the colour of place "${tok.text}" is not closed: expected "]".`, { expected: ["]"], found: "end of formula" });
+    tok.colour = text.slice(i + 1, close).trim();
+    if (!tok.colour) throw new CtlError("syntax", text, { start: i, end: close + 1 }, `empty colour after "${tok.text}": write the colour between the brackets, e.g. ${name}[a].`, { expected: ["a colour"], found: "]" });
+    i = close + 1;
+    tok.end = i;
+  };
   while (i < n) {
     const c = text[i];
     if (/\s/.test(c)) {
@@ -121,15 +131,7 @@ function lex(text: string): Tok[] {
       while (text[i - 1] === ".") i--;
       const word = text.slice(start, i);
       const tok: Tok = { kind: "ident", text: word, start, end: i };
-      // Colour suffix p[c], written without a space (E[...] and A[...] are until operators).
-      if (text[i] === "[" && !KEYWORDS.has(word)) {
-        const close = text.indexOf("]", i + 1);
-        if (close < 0) throw new CtlError("syntax", text, { start: i, end: n }, `the colour of place "${word}" is not closed: expected "]".`, { expected: ["]"], found: "end of formula" });
-        tok.colour = text.slice(i + 1, close).trim();
-        if (!tok.colour) throw new CtlError("syntax", text, { start: i, end: close + 1 }, `empty colour after "${word}": write the colour between the brackets, e.g. ${word}[a].`, { expected: ["a colour"], found: "]" });
-        i = close + 1;
-        tok.end = i;
-      }
+      if (!KEYWORDS.has(word)) colourSuffix(tok, word);
       toks.push(tok);
       continue;
     }
@@ -142,10 +144,16 @@ function lex(text: string): Tok[] {
       continue;
     }
     if (c === '"') {
-      const close = text.indexOf('"', i + 1);
-      if (close < 0) throw new CtlError("syntax", text, { start, end: n }, 'the quoted name is not closed: expected another ".', { expected: ['"'], found: "end of formula" });
-      toks.push({ kind: "string", text: text.slice(i + 1, close), start, end: close + 1 });
-      i = close + 1;
+      let name = "";
+      for (i++; i < n && text[i] !== '"'; i++) {
+        if (text[i] === "\\" && (text[i + 1] === '"' || text[i + 1] === "\\")) i++;
+        name += text[i];
+      }
+      if (i >= n) throw new CtlError("syntax", text, { start, end: n }, 'the quoted name is not closed: expected another ".', { expected: ['"'], found: "end of formula" });
+      i++;
+      const tok: Tok = { kind: "string", text: name, start, end: i };
+      colourSuffix(tok, quoteName(name));
+      toks.push(tok);
       continue;
     }
     const op = OPS.find((o) => text.startsWith(o, i));
@@ -363,7 +371,7 @@ class Parser {
       if (!(tr.kind === "string" || (tr.kind === "ident" && !KEYWORDS.has(tr.text)))) this.fail(["a transition name"]);
       this.next();
       // Coloured transitions are named with their binding, e.g. take<x=a>; allow that form.
-      let name = tr.kind === "ident" && tr.colour ? `${tr.text}[${tr.colour}]` : tr.text;
+      let name = tr.colour ? `${tr.text}[${tr.colour}]` : tr.text;
       if (tr.kind === "ident" && this.isOp("<")) {
         const close = this.text.indexOf(">", this.t.start);
         if (close < 0) this.fail(['">"']);
@@ -402,17 +410,18 @@ class Parser {
       this.next();
       if (!this.isOp("(")) this.fail(['"("'], "sum takes a list of places in brackets, e.g. sum(p1, p2).");
       const open = this.next();
-      const terms: CtlTerm[] = [this.term()];
-      while (this.isOp(",")) {
-        this.next();
-        terms.push(this.term());
-      }
+      const terms: CtlTerm[] = [];
+      do {
+        if (terms.length) this.next();
+        if (this.t.kind === "num") this.fail(["a place name"], "sum adds up the tokens of places; put numbers on the other side of the comparison, e.g. sum(p1, p2) >= 2.");
+        terms.push(this.nested(() => this.term()));
+      } while (this.isOp(","));
       this.expectClose(open, ")");
       return { kind: "sum", terms, span: this.span(t.start) };
     }
     if (t.kind === "string") {
       this.next();
-      return { kind: "place", name: t.text, quoted: true, span: { start: t.start, end: t.end } };
+      return { kind: "place", name: t.text, ...(t.colour ? { colour: t.colour } : {}), quoted: true, span: { start: t.start, end: t.end } };
     }
     if (t.kind === "ident" && (t.colour || !KEYWORDS.has(t.text))) {
       this.next();
@@ -432,7 +441,8 @@ class Parser {
  *   `fireable(t)` (also `enabled(t)`);
  * - coloured places: `p[c]` counts the tokens of colour c on p (c as written in the place's
  *   colour set, tuples as `p[1,a]`); a coloured place's name on its own counts all its tokens;
- * - names that clash with keywords or contain spaces go in double quotes: `"A" > 0`;
+ * - names that clash with keywords or contain spaces go in double quotes: `"A" > 0`, `"my place"[c]`
+ *   (`\\"` and `\\\\` stand for a quote and a backslash inside them);
  * - boolean operators, from tightest to loosest: `!` (`~`, `not`); `&` (`&&`, `*`, `and`);
  *   `|` (`||`, `+`, `or`); `->` (`=>`, associating to the left as in Charlie); `<->` (`<=>`);
  * - temporal operators: `EX φ`, `AX φ`, `EF φ`, `AF φ`, `EG φ`, `AG φ` (bind like `!`),
@@ -447,22 +457,24 @@ export function parseCtl(text: string): CtlFormula {
 
 const PREC: Record<string, number> = { iff: 1, implies: 2, or: 3, and: 4 };
 
+const quoteName = (name: string) => `"${name.replace(/["\\]/g, "\\$&")}"`;
+
 function needsQuote(name: string) {
   return !/^[A-Za-z_][A-Za-z0-9_'.]*$/.test(name) || KEYWORDS.has(name) || name.endsWith(".");
 }
 
 /** A place reference as formula text: `p`, `p[a]`, or `"odd name"` when needed. */
 export function placeRef(name: string, colour?: string): string {
-  if (colour !== undefined) return `${needsQuote(name) ? JSON.stringify(name) : name}[${colour}]`;
+  if (colour !== undefined) return `${needsQuote(name) ? quoteName(name) : name}[${colour}]`;
   const m = /^([A-Za-z_][A-Za-z0-9_'.]*)\[([^\]]+)\]$/.exec(name);
   if (m && !KEYWORDS.has(m[1])) return name;
-  return needsQuote(name) ? JSON.stringify(name) : name;
+  return needsQuote(name) ? quoteName(name) : name;
 }
 
 function termText(t: CtlTerm): string {
   if (t.kind === "num") return String(t.value);
   if (t.kind === "sum") return `sum(${t.terms.map(termText).join(", ")})`;
-  if (t.quoted) return JSON.stringify(t.name);
+  if (t.quoted) return `${quoteName(t.name)}${t.colour !== undefined ? `[${t.colour}]` : ""}`;
   return placeRef(t.name, t.colour);
 }
 
@@ -478,7 +490,7 @@ export function formatCtl(f: CtlFormula): string {
       case "deadlock":
         return "deadlock";
       case "fireable":
-        return `fireable(${f.quoted ? JSON.stringify(f.transition) : f.transition})`;
+        return `fireable(${f.quoted ? quoteName(f.transition) : f.transition})`;
       case "cmp":
         if (f.op === "!=" && f.right.kind === "num" && f.right.value === 0 && f.left.kind === "place") return termText(f.left);
         return `${termText(f.left)} ${f.op} ${termText(f.right)}`;

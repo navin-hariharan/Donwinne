@@ -1,5 +1,5 @@
 import type { Point } from "@pns/core";
-import { isFaultTree } from "@pns/core";
+import { extent, isFaultTree } from "@pns/core";
 import { PLACE_R, ftSize, pageView, transSize } from "./geometry";
 import { applyLayout, toast, useStore } from "./store";
 
@@ -60,13 +60,13 @@ export async function autoLayout(style: LayoutStyle = "layered", onlySelection =
     const elk = new ELK();
     const res = await elk.layout({ id: "root", layoutOptions, children, edges });
     // Keep the drawing where it was: shift the result so its top-left matches the old one.
-    const oldNodes = children.map((c) => findPos(net, c.id)!);
-    const ox = Math.min(...oldNodes.map((p) => p.x));
-    const oy = Math.min(...oldNodes.map((p) => p.y));
+    const oldNodes = [...net.places, ...net.transitions, ...(net.faultTree?.nodes ?? [])].filter((n) => ids.has(n.id));
+    const [ox] = extent(oldNodes.map((p) => p.x));
+    const [oy] = extent(oldNodes.map((p) => p.y));
     const pos = new Map<string, Point>();
     for (const c of res.children ?? []) pos.set(c.id, { x: (c.x ?? 0) + (c.width ?? 0) / 2, y: (c.y ?? 0) + (c.height ?? 0) / 2 });
-    const nx = Math.min(...[...pos.values()].map((p) => p.x));
-    const ny = Math.min(...[...pos.values()].map((p) => p.y));
+    const [nx] = extent([...pos.values()].map((p) => p.x));
+    const [ny] = extent([...pos.values()].map((p) => p.y));
     const snap10 = (v: number) => Math.round(v / 10) * 10;
     for (const [id, p] of pos) pos.set(id, { x: snap10(p.x - nx + ox), y: snap10(p.y - ny + oy) });
     // Keep ELK's bend points for long and backward arcs, so they route around nodes instead of through them.
@@ -78,13 +78,9 @@ export async function autoLayout(style: LayoutStyle = "layered", onlySelection =
       }
     const bends = new Map<string, Point[]>();
     for (const e of net.arcs) if (ids.has(e.source) && ids.has(e.target)) bends.set(e.id, ft ? [] : routed.get(e.id) ?? []);
-    applyLayout(pos, bends);
-    toast("Layout applied. Ctrl+Z undoes it.");
+    // The model may have changed hands while the layout was worked out.
+    if (useStore.getState().net === s.net && applyLayout(pos, bends)) toast("Layout applied. Ctrl+Z undoes it.");
   } catch (e) {
     toast(`Layout failed: ${(e as Error).message}`, "error");
   }
-}
-
-function findPos(net: ReturnType<typeof pageView>["net"], id: string): Point | undefined {
-  return net.places.find((p) => p.id === id) ?? net.transitions.find((t) => t.id === id) ?? net.faultTree?.nodes.find((n) => n.id === id);
 }

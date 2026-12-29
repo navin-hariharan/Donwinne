@@ -11,54 +11,41 @@
 //
 // All five describe ordinary place/transition nets. Read arcs are written as a consume/produce pair
 // (the same interleaving behaviour, as in the LoLA export); inhibitor, reset and equal arcs cannot be
-// written. Modifier arcs and rates do not change the reachable markings and are left out.
+// written. Modifier arcs and rates do not change the reachable markings and are left out. Capacities
+// become places that hold the free room: PROD has none, INA only obeys them under one of its firing
+// rules ("<C>"), and the others may take them for a promise about the net and not for a rule.
 
 import { Net } from "@pns/core";
-import { ExportError, Names, arcsOf, assignNames, evalCount, ordinaryArcs, requireArcKinds, requireClass } from "./text-common";
+import { PlainNet, plainNet, returned, withFreePlaces, withoutTime } from "./plain-net";
+import { ExportError, Warn, requireArcKinds, requireClass } from "./text-common";
 
-/** Classes whose token game is that of an ordinary net (rates, delays and notes aside). */
-const ORDINARY = ["pt", "xpt", "timed", "stochastic", "music"] as const;
-
-interface OrdinaryNet {
-  names: Names;
-  /** Places in order: exported identifier, initial marking, capacity. */
-  places: { id: string; marking: number; capacity?: number; x: number; y: number }[];
-  /** Transitions in order: exported identifier, consumed and produced tokens per place identifier. */
-  transitions: { id: string; consume: Map<string, number>; produce: Map<string, number>; x: number; y: number }[];
-}
-
-function ordinary(net: Net, format: string): OrdinaryNet {
-  requireClass(net, format, [...ORDINARY]);
+/** The net as an ordinary net, for one of these formats. */
+function ordinary(net: Net, format: string, warn: Warn, reserved?: ReadonlySet<string>): PlainNet {
+  requireClass(net, format);
   requireArcKinds(net, format, ["normal", "read", "modifier"]);
-  const names = assignNames(net);
-  const arcs = arcsOf(net, names);
-  return {
-    names,
-    places: names.places.map((p) => ({
-      id: names.place.get(p.id)!,
-      marking: evalCount(net, p.marking, `The marking of "${p.name}"`),
-      capacity: p.capacity,
-      x: Math.round(p.x),
-      y: Math.round(p.y),
-    })),
-    transitions: names.transitions.map((t) => ({ id: names.transition.get(t.id)!, ...ordinaryArcs(net, names, t, arcs), x: Math.round(t.x), y: Math.round(t.y) })),
-  };
+  withoutTime(net, format, warn);
+  return plainNet(net, { reserved });
 }
+
+const limit = (capacity: number, none: string) => (capacity === Infinity ? none : String(capacity));
 
 // ---------------------------------------------------------------------------------------------
 // INA
 
 /** INA names are at most 16 characters. */
-function inaNames(ids: string[]): Map<string, string> {
+function inaNames(names: string[]): string[] {
   const used = new Set<string>();
-  const out = new Map<string, string>();
-  for (const id of ids) {
-    let s = id.slice(0, 16);
-    for (let i = 2; used.has(s); i++) s = `${id.slice(0, 16 - String(i).length - 1)}_${i}`;
+  const next = new Map<string, number>();
+  return names.map((name) => {
+    const start = name.slice(0, 16);
+    let s = start;
+    for (let i = next.get(start) ?? 2; used.has(s); i++) {
+      s = `${name.slice(0, 16 - String(i).length - 1)}_${i}`;
+      next.set(start, i + 1);
+    }
     used.add(s);
-    out.set(id, s);
-  }
-  return out;
+    return s;
+  });
 }
 
 /**
@@ -67,35 +54,25 @@ function inaNames(ids: string[]): Map<string, string> {
  * transition data (name, priority, time), each section ended by "@". Places are numbered from 0,
  * transitions from 1, as in the manual's example.
  */
-export function exportIna(net: Net): string {
-  const n = ordinary(net, "INA");
-  const placeNr = new Map(n.places.map((p, i) => [p.id, i]));
-  const pre = new Map<string, string[]>(); // place -> input transitions
-  const post = new Map<string, string[]>(); // place -> output transitions
+export function exportIna(net: Net, warn: Warn = () => {}): string {
+  const { places, transitions } = withFreePlaces(ordinary(net, "INA", warn));
+  const lists = new Map(places.map((p) => [p.name, { pre: [] as string[], post: [] as string[] }]));
   const item = (t: number, w: number) => (w > 1 ? `${t}: ${w}` : `${t}`);
-  n.transitions.forEach((t, i) => {
-    for (const [p, w] of t.produce) pre.set(p, [...(pre.get(p) ?? []), item(i + 1, w)]);
-    for (const [p, w] of t.consume) post.set(p, [...(post.get(p) ?? []), item(i + 1, w)]);
+  transitions.forEach((t, i) => {
+    for (const [p, w] of returned(t)) lists.get(p)!.pre.push(item(i + 1, w));
+    for (const [p, w] of t.need) lists.get(p)!.post.push(item(i + 1, w));
   });
-  const pNames = inaNames(n.places.map((p) => p.id));
-  const tNames = inaNames(n.transitions.map((t) => t.id));
-  const netName = (inaNames([net.name.replace(/[^A-Za-z0-9_]/g, "_") || "net"]).values().next().value as string) || "net";
+  const [netName] = inaNames([net.name.replace(/[^A-Za-z0-9_]/g, "_") || "net"]);
   const lines = [`P   M   PRE,POST  NETZ 0:${netName}`];
-  for (const p of n.places) {
-    const i = placeNr.get(p.id)!;
-    lines.push(`${String(i).padStart(3)} ${p.marking}     ${(pre.get(p.id) ?? []).join(" ")}, ${(post.get(p.id) ?? []).join(" ")}`.replace(/\s+$/, ""));
-  }
-  lines.push("@");
-  lines.push("place nr.             name capacity time");
-  n.places.forEach((p, i) => {
-    const cap = p.capacity === undefined ? "oo" : String(p.capacity);
-    lines.push(`${String(i).padStart(8)}: ${pNames.get(p.id)!.padEnd(16)}      ${cap.padStart(3)}    0`);
+  places.forEach((p, i) => {
+    const { pre, post } = lists.get(p.name)!;
+    lines.push(`${String(i).padStart(3)} ${p.marking}     ${pre.join(" ")}, ${post.join(" ")}`.trimEnd());
   });
-  lines.push("@");
-  lines.push("trans nr.             name priority time");
-  n.transitions.forEach((t, i) => {
-    lines.push(`${String(i + 1).padStart(8)}: ${tNames.get(t.id)!.padEnd(16)}        0    0`);
-  });
+  lines.push("@", "place nr.             name capacity time");
+  const placeNames = inaNames(places.map((p) => p.name));
+  places.forEach((p, i) => lines.push(`${String(i).padStart(8)}: ${placeNames[i].padEnd(16)}      ${limit(p.capacity, "oo").padStart(3)}    0`));
+  lines.push("@", "trans nr.             name priority time");
+  inaNames(transitions.map((t) => t.name)).forEach((name, i) => lines.push(`${String(i + 1).padStart(8)}: ${name.padEnd(16)}        0    0`));
   lines.push("@");
   return lines.join("\n") + "\n";
 }
@@ -103,27 +80,27 @@ export function exportIna(net: Net): string {
 // ---------------------------------------------------------------------------------------------
 // PROD
 
+/** Words of PROD's net language, and of C, into which PROD translates a net. */
+const PROD_WORDS: ReadonlySet<string> = new Set([
+  "in", "out", "lo", "hi", "mk", "gate", "comp", "prob", "delay", "bag", "empty", "xs", "place", "trans", "endtr", "enum", "define", "tester", "verify", "critical", "nofair", "strongfair", "weakfair",
+  "auto", "break", "case", "char", "const", "continue", "default", "do", "double", "else", "extern", "float", "for", "goto", "if", "inline", "int", "long", "register", "restrict", "return", "short", "signed",
+  "sizeof", "static", "struct", "switch", "typedef", "union", "unsigned", "void", "volatile", "while", "main",
+]);
+
+/** The tokens that go in and out of a transition, as PROD and Maria both write them. */
+function inAndOut(t: PlainNet["transitions"][number], tokens: (place: string, n: number) => string): string[] {
+  return ([["in", t.need], ["out", returned(t)]] as const).flatMap(([label, m]) => (m.size ? [`${label} {`, ...[...m].map(([p, n]) => `    ${tokens(p, n)};`), "}"] : []));
+}
+
 /**
  * PROD net description, as Snoopy writes it: every place has the one-colour domain <.1.>, a marking
  * mk(n<.1.>), and every arc n <.d.> (the variable d binds the colour 1).
  */
-export function exportProd(net: Net): string {
-  const n = ordinary(net, "PROD");
-  const capped = n.places.find((p) => p.capacity !== undefined);
-  if (capped) throw new ExportError(`PROD has no place capacities ("${capped.id}" has one). Remove the capacity, or export as INA, Maria, PEP or LoLA.`);
-  const lines: string[] = [];
-  for (const p of n.places) lines.push(`#place ${p.id}    lo(<.1.>) hi(<.1.>)${p.marking > 0 ? ` mk(${p.marking}<.1.>)` : ""}`);
+export function exportProd(net: Net, warn: Warn = () => {}): string {
+  const { places, transitions } = withFreePlaces(ordinary(net, "PROD", warn, PROD_WORDS));
+  const lines = places.map((p) => `#place ${p.name}    lo(<.1.>) hi(<.1.>)${p.marking > 0 ? ` mk(${p.marking}<.1.>)` : ""}`);
   lines.push("");
-  for (const t of n.transitions) {
-    lines.push(`#trans ${t.id}`);
-    for (const [label, m] of [["in", t.consume], ["out", t.produce]] as const) {
-      if (!m.size) continue;
-      lines.push(`${label} {`);
-      for (const [p, w] of m) lines.push(`    ${p}: ${w} <.d.>;`);
-      lines.push("}");
-    }
-    lines.push("#endtr");
-  }
+  for (const t of transitions) lines.push(`#trans ${t.name}`, ...inAndOut(t, (p, n) => `${p}: ${n} <.d.>`), "#endtr");
   return lines.join("\n") + "\n";
 }
 
@@ -135,24 +112,12 @@ export function exportProd(net: Net): string {
  * constant `t t = <t;` (its smallest and only value). A place is `place "p" t: n#t;`, with a capacity
  * constraint `(0..c)` when it has one; a transition lists the tokens it takes and gives.
  */
-export function exportMaria(net: Net): string {
-  const n = ordinary(net, "Maria");
+export function exportMaria(net: Net, warn: Warn = () => {}): string {
+  const { places, transitions } = withFreePlaces(ordinary(net, "Maria", warn));
   const lines = ["typedef struct {} t;", "t t = <t;", ""];
-  for (const p of n.places) {
-    const cap = p.capacity === undefined ? "" : ` (0..${p.capacity})`;
-    lines.push(`place "${p.id}"${cap} t${p.marking > 0 ? `: ${p.marking}#t` : ""};`);
-  }
+  for (const p of places) lines.push(`place "${p.name}"${p.capacity === Infinity ? "" : ` (0..${p.capacity})`} t${p.marking > 0 ? `: ${p.marking}#t` : ""};`);
   lines.push("");
-  for (const t of n.transitions) {
-    lines.push(`trans "${t.id}"`);
-    for (const [label, m] of [["in", t.consume], ["out", t.produce]] as const) {
-      if (!m.size) continue;
-      lines.push(`${label} {`);
-      for (const [p, w] of m) lines.push(`    place "${p}": ${w}#t;`);
-      lines.push("}");
-    }
-    lines.push(";");
-  }
+  for (const t of transitions) lines.push(`trans "${t.name}"`, ...inAndOut(t, (p, n) => `place "${p}": ${n}#t`), ";");
   return lines.join("\n") + "\n";
 }
 
@@ -165,37 +130,41 @@ export function exportMaria(net: Net): string {
  * transition to a place, t<p) and PT (arcs from a place to a transition, p>t), with w for weights
  * above 1. Places and transitions are numbered from 1. "%" starts a comment.
  */
-export function exportPep(net: Net): string {
-  return writePep(ordinary(net, "PEP"));
+export function exportPep(net: Net, warn: Warn = () => {}): string {
+  return writePep(withFreePlaces(ordinary(net, "PEP", warn)));
 }
 
 /** The PEP low-level net for the Model-Checking Kit, which works on 1-safe nets. */
-export function exportMcKit(net: Net): string {
-  const n = ordinary(net, "MC-Kit");
-  const marked = n.places.find((p) => p.marking > 1);
-  if (marked) throw new ExportError(`MC-Kit works on 1-safe nets, but "${marked.id}" starts with ${marked.marking} tokens.`);
-  for (const t of n.transitions)
-    for (const m of [t.consume, t.produce])
-      for (const [p, w] of m) if (w > 1) throw new ExportError(`MC-Kit works on 1-safe nets, but "${t.id}" moves ${w} tokens at once on "${p}".`);
-  return writePep(n);
+export function exportMcKit(net: Net, warn: Warn = () => {}): string {
+  const n = ordinary(net, "MC-Kit", warn);
+  // In a 1-safe net no place comes near a higher capacity.
+  const safe = withFreePlaces({ ...n, places: n.places.map((p) => (p.capacity > 1 ? { ...p, capacity: Infinity } : p)) });
+  const marked = safe.places.find((p) => p.marking > 1);
+  if (marked) throw new ExportError(`MC-Kit works on 1-safe nets, but "${marked.name}" starts with ${marked.marking} tokens.`);
+  for (const t of safe.transitions)
+    for (const m of [t.need, returned(t)])
+      for (const [p, w] of m) if (w > 1) throw new ExportError(`MC-Kit works on 1-safe nets, but "${t.name}" moves ${w} tokens at once on "${p}".`);
+  return writePep(safe);
 }
 
-function writePep(n: OrdinaryNet): string {
-  const pNr = new Map(n.places.map((p, i) => [p.id, i + 1]));
+function writePep({ places, transitions }: PlainNet): string {
+  const number = new Map(places.map((p, i) => [p.name, i + 1]));
+  // Positions are plain numbers, so the drawing is moved to where none is negative.
+  const nodes = [...places, ...transitions.map((t) => ({ x: Math.round(t.transition.x), y: Math.round(t.transition.y) }))];
+  const [left, top] = nodes.reduce(([x, y], n) => [Math.min(x, n.x), Math.min(y, n.y)], [0, 0]);
+  const at = (n: { x: number; y: number }) => `${n.x - left}@${n.y - top}`;
+  const weight = (n: number) => (n > 1 ? `w${n}` : "");
   const lines = ["PEP", "PTNet", "FORMAT_N", "PL"];
-  n.places.forEach((p, i) => {
-    lines.push(`${i + 1}"${p.id}"${p.x}@${p.y}${p.marking > 0 ? `M${p.marking}m${p.marking}` : ""}k${p.capacity ?? -1}`);
-  });
+  places.forEach((p, i) => lines.push(`${i + 1}"${p.name}"${at(p)}${p.marking > 0 ? `M${p.marking}m${p.marking}` : ""}k${limit(p.capacity, "-1")}`));
   lines.push("TR");
-  n.transitions.forEach((t, i) => lines.push(`${i + 1}"${t.id}"${t.x}@${t.y}`));
-  const w = (x: number) => (x > 1 ? `w${x}` : "");
+  transitions.forEach((t, i) => lines.push(`${i + 1}"${t.name}"${at(nodes[places.length + i])}`));
   lines.push("TP");
-  n.transitions.forEach((t, i) => {
-    for (const [p, x] of t.produce) lines.push(`${i + 1}<${pNr.get(p)}${w(x)}`);
+  transitions.forEach((t, i) => {
+    for (const [p, n] of returned(t)) lines.push(`${i + 1}<${number.get(p)}${weight(n)}`);
   });
   lines.push("PT");
-  n.transitions.forEach((t, i) => {
-    for (const [p, x] of t.consume) lines.push(`${pNr.get(p)}>${i + 1}${w(x)}`);
+  transitions.forEach((t, i) => {
+    for (const [p, n] of t.need) lines.push(`${number.get(p)}>${i + 1}${weight(n)}`);
   });
   return lines.join("\n") + "\n";
 }

@@ -17,7 +17,7 @@
   <img alt="Electron" src="https://img.shields.io/badge/Electron-desktop-47848f?logo=electron&logoColor=white">
   <img alt="Installable web app" src="https://img.shields.io/badge/PWA-works%20offline-5a0fc8">
   <img alt="Version" src="https://img.shields.io/github/v/release/navin-hariharan/donwinne?label=version&color=2563eb">
-  <img alt="Tests" src="https://img.shields.io/badge/tests-821%20passing-2da44e">
+  <img alt="Tests" src="https://img.shields.io/badge/tests-2562%20passing-2da44e">
 </p>
 
 <p align="center">
@@ -154,7 +154,7 @@ More in [docs/editor.md](docs/editor.md).
 
 ### Net classes
 
-Donwinne has the 24 net classes below. You choose one in **File > New…** and can switch a Petri net's class later
+Donwinne has the 23 net classes below. You choose one in **File > New…** and can switch a Petri net's class later
 from the class badge in the toolbar.
 
 ![The New model dialog](docs/assets/images/new-dialog.png)
@@ -288,14 +288,16 @@ See [docs/ctl.md](docs/ctl.md).
 | | Formats |
 | --- | --- |
 | **Open and save** | Donwinne's own `.pns.json` |
-| **Import** | Snoopy (every net class, with declarations), PNML, ANDL and CANDL |
+| **Import** | Snoopy (every net class, with declarations), PNML (place/transition and high-level nets, with the special arcs of TAPAAL, PIPE and PM4Py), ANDL and CANDL, DNF (fault trees) |
 | **Export** | Snoopy, PNML, ANDL / CANDL, LoLA, TINA, INA, PROD, Maria, PEP, MC-Kit, APNN, PRISM, SBML (Level 2 Version 3 and 4), CSV, DNF (cut sets), LaTeX / TikZ, SVG, PNG, and printing; reachability graphs as SVG, PNG, GraphViz DOT and CSV |
 
-Every exported file is marked *Exported from Donwinne*: visibly below pictures and prints, and as a comment or
-metadata in the other formats, written so the file still opens in its tools.
+An exported file behaves like the net. What a format cannot hold is either said in other words (a capacity, for example,
+becomes a place with the free room) or left out, and the app then lists what is missing. Every exported file is marked
+*Exported from Donwinne*: visibly below pictures and prints, and as a comment or metadata in the other formats, written so
+the file still opens in its tools.
 
 Work is auto-saved in the browser, and the desktop app adds native file dialogs, the system's recent documents and
-opening `.pns.json` files from the operating system. See [docs/file-formats.md](docs/file-formats.md).
+opening models from the file manager (on Windows and macOS with "Open with"). See [docs/file-formats.md](docs/file-formats.md).
 
 ### Every screen and device
 
@@ -370,10 +372,10 @@ Every discrete class shares one firing rule in
 2. every **normal** input arc needs its tokens, which firing removes;
 3. every **read** arc needs its tokens but leaves them;
 4. every **inhibitor** arc blocks it when the place holds at least the arc's weight; in coloured and ambient nets this is checked **colour by colour** (Konios's colour-sensitive inhibitor arcs);
-5. every **equal** arc needs exactly its weight;
-6. **reset** arcs never block, and firing empties their place;
+5. every **equal** arc needs exactly its weight, in coloured nets of each colour that it names;
+6. **reset** arcs never block, and firing empties their place, in coloured nets of the colours that they name;
 7. **modifier** arcs only influence rates;
-8. output places must stay within their **capacity**.
+8. output places must stay within their **capacity**, and every colour that a place gets must belong to its colour set.
 
 Ambient nets add **step semantics** on top ([`packages/apn/src/steps.ts`](packages/apn/src/steps.ts)): a **step** is
 a set of structured transitions, each with a binding, that can fire together because the tokens they consume are
@@ -424,8 +426,8 @@ any verdict that could change is reported as **Unknown** rather than guessed. Se
 The editor's state lives in one Zustand store
 ([`packages/editor/src/store.ts`](packages/editor/src/store.ts)): the net, the current page, the selection, the tool,
 the view and the undo history. Every edit goes through the store, which records it for undo (up to 300 steps) and
-auto-saves. The canvas is plain SVG drawn by React, so it is crisp at every zoom and prints well. Dialogs and panels
-call the engine packages directly. The web app and desktop app differ only in a
+auto-saves. The canvas is plain SVG drawn by React, so it is crisp at every zoom and prints well. Long analyses run in a
+Web Worker, so the page stays alive and **Stop** ends them at once. The web app and desktop app differ only in a
 small platform layer ([`packages/editor/src/platform.ts`](packages/editor/src/platform.ts)) that opens and saves
 files.
 
@@ -471,7 +473,7 @@ The thesis verifies its two case studies in chapter 7. Donwinne's test suite
 ([`packages/analysis/test/thesis.test.ts`](packages/analysis/test/thesis.test.ts)) re-runs those checks:
 
 - **Paths (Sec. 7.3.2):** all 8 path lengths reproduce. In the garage, 4 and 6 steps following the advices and 8 and 10 ignoring them; in the conference room, 14, 16 and 12 following and 16 ignoring.
-- **CTL properties (Sec. 7.3.1):** checked the way the thesis checks them (the colour-blind T-APN, one transition at a time), 30 of the 32 verdicts that can be decided agree (11 more stay unknown, because the conference room's state space has more than 5 million states). The garage agrees on all 22, over its complete state space of 573,441 states and 6,225,921 edges. The two differences are properties 7.11 and 7.17a of the conference room.
+- **CTL properties (Sec. 7.3.1):** checked the way the thesis checks them (the colour-blind T-APN, one transition at a time), 41 of the 43 verdicts agree. The garage agrees on all 22, over its complete state space of 573,441 states and 6,225,921 edges, and the conference room on 19 of 21, over 8,444,887 states and 90,397,074 edges. The two differences are properties 7.11 and 7.17a of the conference room.
 - **Maximal steps:** 40 of the 43 verdicts agree when the case studies are checked under maximal step semantics.
 - **The construction φ** follows Defs 20 and 21 and is tested on the worked example of Sec. 6.4 (Fig. 6.4). On the garage it replaces 15 inhibitor arcs, adds 22 arcs and finds 8 step transitions, with no problems reported.
 
@@ -642,7 +644,7 @@ The full list, with touch gestures, is in [docs/editor.md#keyboard-shortcuts](do
 ## Testing
 
 ```sh
-pnpm test          # 1875 tests in 64 files
+pnpm test          # 2562 tests in 86 files
 pnpm typecheck     # sources, tests and the desktop app
 pnpm test:deploy   # builds the web and desktop apps and checks them in a browser and in Electron
 pnpm bench         # state-space benchmarks
@@ -685,14 +687,16 @@ An index of the pages and every image, GIF and diagram is in [docs/README.md](do
 ## Known limitations
 
 - Not yet supported from Snoopy: lookup tables, the Snoopy steering server (S4), and decision diagram (MTBDD) based analysis.
-- Snoopy import was checked against real place/transition, continuous and hybrid files. The other classes, and Snoopy's newer function, observer and colour set formats, follow Snoopy's source code but have not been checked against files Snoopy wrote.
+- Snoopy import was checked against real place/transition, stochastic, continuous, hybrid and coloured files. Music and freestyle nets follow Snoopy's source code but have not been checked against files Snoopy wrote.
+- Constants with several sets of values are read from Snoopy and ANDL files with the active (or first) set only.
+- Exported files are checked with independent readers and, where there is one, with the format's official grammar or reference library. They have not been opened in every tool they are meant for.
 - State spaces are explored explicitly, so very large nets (such as the conference room under full step semantics, with millions of states) stop at the state limit and report Unknown where a verdict could change.
 
 ---
 
 ## Credits
 
-Donwinne is inspired by **[Snoopy](https://www-dssz.informatik.tu-cottbus.de/DSSZ/Software/Snoopy)** and its
+Donwinne is inspired by **[Snoopy](https://github.com/PetriNuts/snoopy)** and its
 companion **Charlie**, from the Data Structures and Software Dependability group at Brandenburg University of
 Technology Cottbus-Senftenberg. Its ambient features come from **Alexandros Konios's thesis**, described
 [above](#the-thesis). Donwinne is independent and not affiliated with or endorsed by any of them. The full credits and

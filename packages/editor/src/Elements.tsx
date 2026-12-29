@@ -1,7 +1,8 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { Net, isColoured, isFaultTree, timeBase } from "@pns/core";
+import { Net, hasInscription, isColoured, isFaultTree, timeBase } from "@pns/core";
 import { enterPage, select, updateArc, updatePlace, updateTransition, useStore } from "./store";
 import { READABLE_ZOOM, afterPageChange, centerOn } from "./Canvas";
+import { NumInput } from "./NumInput";
 import { ARC_KIND_INFO } from "./Toolbar";
 
 type Kind = "places" | "transitions" | "arcs" | "hierarchy";
@@ -132,7 +133,7 @@ export function ElementsPanel() {
     from: (a) => nameOf.get(a.source),
     to: (a) => nameOf.get(a.target),
     type: (a) => ARC_KIND_INFO[a.kind].label,
-    weight: (a) => (a.kind === "reset" || a.kind === "modifier" ? "" : a.inscription),
+    weight: (a) => (hasInscription(a.kind, net.netClass) ? a.inscription : ""),
   };
 
   const desc = !!sort?.desc;
@@ -266,15 +267,7 @@ export function ElementsPanel() {
                   </td>
                   {coloured && <td className="mono">{p.colourSet ?? "Dot"}</td>}
                   <td>
-                    <input
-                      aria-label="Capacity"
-                      type="number"
-                      min={1}
-                      disabled={readOnly}
-                      value={p.capacity ?? ""}
-                      placeholder="∞"
-                      onChange={(e) => updatePlace(p.id, { capacity: e.target.value ? Math.max(1, Number(e.target.value)) : undefined }, `tbl-${p.id}-c`)}
-                    />
+                    <NumInput label="Capacity" optional integer min={1} disabled={readOnly} value={p.capacity} placeholder="∞" onChange={(capacity) => updatePlace(p.id, { capacity }, `tbl-${p.id}-c`)} />
                   </td>
                   {hasHierarchy && <td className="muted">{pageName(net, p.parent)}</td>}
                   <td>
@@ -350,10 +343,17 @@ export function ElementsPanel() {
                   <td>{nameOf.get(a.target)}</td>
                   <td className="muted">{ARC_KIND_INFO[a.kind].label}</td>
                   <td>
-                    {a.kind === "reset" || a.kind === "modifier" ? (
-                      <span className="muted">—</span>
+                    {hasInscription(a.kind, net.netClass) ? (
+                      <input
+                        aria-label="Weight"
+                        className="mono"
+                        disabled={readOnly}
+                        value={a.inscription}
+                        placeholder={a.kind === "reset" || a.kind === "modifier" ? "all colours" : undefined}
+                        onChange={(e) => updateArc(a.id, { inscription: e.target.value }, `tbl-${a.id}-w`)}
+                      />
                     ) : (
-                      <input aria-label="Weight" className="mono" disabled={readOnly} value={a.inscription} onChange={(e) => updateArc(a.id, { inscription: e.target.value }, `tbl-${a.id}-w`)} />
+                      <span className="muted">—</span>
                     )}
                   </td>
                 </tr>

@@ -2,7 +2,7 @@
 // integer vectors), its terminal strongly connected components, and Karp–Miller coverability.
 
 import { evaluate, num } from "@pns/core";
-import { checkAbort, type PTArc, type PTNet } from "./ptnet";
+import { MAX_TOKENS, checkAbort, type PTArc, type PTNet } from "./ptnet";
 import { scc } from "./structure";
 
 /** Firing rule on integer markings. */
@@ -127,14 +127,22 @@ export class Firer {
     return true;
   }
 
-  /** Fire t at M into `out` (same length as M); false if t is not enabled. */
+  /** The error of a firing that puts more tokens on place p than a marking can hold. */
+  overflow(t: number, p: number): Error {
+    return new Error(`Firing ${this.pt.transitions[t].name} puts more than ${MAX_TOKENS.toLocaleString("en-US")} tokens on ${this.pt.places[p].name}, more than the analysis can count`);
+  }
+
+  /** Fire t at M into `out` (same length as M); false if t is not enabled. Throws like {@link fire}. */
   fireInto(t: number, M: Int32Array, out: Int32Array): boolean {
     const need = this.need[t];
     const d = this.delta[t];
     if (d && need) {
       for (let i = 0; i < need.length; i += 2) if (M[need[i]] < need[i + 1]) return false;
       out.set(M);
-      for (let i = 0; i < d.length; i += 2) out[d[i]] += d[i + 1];
+      for (let i = 0; i < d.length; i += 2) {
+        out[d[i]] += d[i + 1];
+        if (out[d[i]] < 0) throw this.overflow(t, d[i]);
+      }
       return true;
     }
     const r = this.fire(t, M);
@@ -143,7 +151,10 @@ export class Firer {
     return true;
   }
 
-  /** The marking after firing t at M, or null if t is not enabled. */
+  /**
+   * The marking after firing t at M, or null if t is not enabled. Throws when a marking-dependent
+   * weight cannot be evaluated or a place would hold more tokens than a marking can count.
+   */
   fire(t: number, M: Int32Array): Int32Array | null {
     const mod = this.pt.modulus;
     const need = this.need[t];
@@ -158,29 +169,32 @@ export class Firer {
       const w = this.weight(a, M);
       const have = M[a.place];
       switch (a.kind) {
-        case "normal":
-          next[a.place] -= w;
+        case "normal": {
+          const left = next[a.place] - w;
+          if (left >= 0) next[a.place] = left;
+          else if (mod) next[a.place] = ((left % mod) + mod) % mod;
+          else return null;
           break;
+        }
         case "read":
           if (have < w) return null;
           break;
         case "inhibitor":
-          if (w > 0 && have >= w) return null;
+          // A constant weight of 0 has no effect; a weight that became 0 in this marking blocks.
+          if ((w > 0 || a.weight === null) && have >= w) return null;
           break;
         case "equal":
           if (have !== w) return null;
           break;
       }
     }
-    if (!mod) {
-      for (const a of this.ins[t]) if (a.kind === "normal" && next[a.place] < 0) return null;
-    }
     for (const p of reset) next[p] = 0;
-    for (const a of this.outs[t]) next[a.place] += this.weight(a, M);
-    if (mod) {
-      for (let i = 0; i < next.length; i++) next[i] = ((next[i] % mod) + mod) % mod;
-      return next;
+    for (const a of this.outs[t]) {
+      const sum = next[a.place] + this.weight(a, M);
+      if (!mod && sum > MAX_TOKENS) throw this.overflow(t, a.place);
+      next[a.place] = mod ? sum % mod : sum;
     }
+    if (mod) return next;
     for (const [p, c] of this.slotCaps) if (next[p] > c && next[p] > M[p]) return null;
     return next;
   }
@@ -202,11 +216,11 @@ export interface StateSpace {
    * their edges; from it on, edges to markings beyond the limit are missing.
    */
   cutAt?: number;
-  /** Evaluation errors (marking-dependent weights). */
+  /** Evaluation errors (marking-dependent weights, token counts that became too large). */
   errors: string[];
   /**
    * States where some transition could not be evaluated (a marking-dependent weight gave no whole
-   * number of zero or more). Their successor lists may be incomplete, so they are never counted as
+   * number of zero or more, or a token count became too large). Their successor lists may be incomplete, so they are never counted as
    * dead, and a state space with any of them is not complete.
    */
   unresolved: number[];
@@ -385,9 +399,17 @@ export function explore(pt: PTNet, maxStates: number, signal?: AbortSignal): Sta
       if (d) {
         if (!firer.covers(t, M)) continue;
         h = hM;
+        let over = -1;
         for (let x = 0; x < d.length; x += 2) {
           cur[d[x]] += d[x + 1];
+          if (cur[d[x]] < 0) over = d[x];
           h = store.shift(h, d[x], d[x + 1]);
+        }
+        if (over >= 0) {
+          errors.add(firer.overflow(t, over).message);
+          failed = true;
+          cur.set(M);
+          continue;
         }
         next = cur;
       } else {

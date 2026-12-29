@@ -422,3 +422,44 @@ Benchmarks on one development machine: 1,352,078 markings of a token ring in 2.1
 - `deploy-config`: releases from `main` only; one release workflow and update channel for both editions; the desktop app keeps the edition for its menus and starts in Production.
 
 **Checked:** 1875 tests in 64 files pass (1627 before), typecheck clean.
+
+## Update 12: a review of the whole code
+
+Every source file was read line by line. Each bug that was found was first shown by a test and then fixed; the new tests are listed at the end. The pages in `docs/` describe the behaviour as it is now.
+
+**What may look different.**
+
+- In coloured nets, equal and reset arcs act on the colours that they name, colour by colour, as in Snoopy. A reset arc without colours still empties the whole place.
+- A colour that an output place cannot hold disables the binding that would put it there, as in Snoopy. It used to stop the whole transition with an error.
+- An inhibitor arc whose marking-dependent weight becomes 0 blocks the transition. A constant weight of 0 still has no effect and gives a warning.
+- Unknown names in weights and guards are errors in the Problems panel. The transition used to stay silent and never fire. Dividing by zero is an error too, also with `%` and `div`.
+- `<` and `>` compare the values of an enumeration in the order in which they are declared, not by the alphabet.
+- An empty continuous place passes on what flows into it. Read, inhibitor and equal arcs of continuous transitions are thresholds.
+- Exports to tools without capacities add a place with the free room, so that the exported net behaves like the original. Whatever a file does not hold is listed after the export.
+- A PRISM file gives each place room for as many tokens as the net can hold. The limit used to be 100 for every net, which cut off states or refused the net.
+- Spares cannot be shared between two SPARE gates, and trees with a very large number of minimal cut sets are analysed without listing all of them.
+- Very large nets, colour sets and state spaces are refused with a reason, where the app used to freeze or run out of memory.
+
+**Nets and expressions (core).** Coloured transitions with several variables are matched by a search that drops a branch as soon as the guard is false, so a published model with 13 million combinations per transition now opens and runs. Places and constants may be called `constructor` or `toString`. A function that calls another one no longer passes on its own parameters. Different markings no longer share one key, which could merge states. Functions that call each other many times, product colour sets and numbers beyond 2^53 cannot freeze the app any more.
+
+**Simulation.** Constants may refer to constants declared after them. Mass action counts each place once, also when several arcs lead from it. Events of hybrid nets that fall into one solver step happen in the right order. Places that run empty no longer slow the solvers down or end in wrong numbers. An adaptive solver repeats a step that is too long with a shorter one when a rate overflows or has no value in it; the run used to end with an error although the model was fine. Names stay unique when a coloured net is unfolded, and the unfolding has a size limit.
+
+**Analysis.** Token counts beyond 32 bits, invariants with products beyond 2^53 and the conservation check no longer give wrong answers. Stubborn sets, maximal steps, the colour-blind view and slicing are correct for several arcs between two nodes, for arcs with weight 0, for `fireable(t)` and for marking-dependent weights. In CTL, `sum(p, 2)` is an error instead of a silent omission, and quoted names may have a colour.
+
+**Files.** Snoopy, ANDL and CANDL files are written and read in the syntax of Snoopy's source code and of published models; coloured declarations, markings, arcs and rates are translated in both directions. PNML files hold the net twice, for other tools in the elements of the standard and for Donwinne as it is, and the import knows high-level terms, reference nodes and the special arcs of TAPAAL, PIPE and PM4Py. Coloured continuous nets with parts of tokens no longer stop the export. LoLA, TINA, INA, PROD, Maria, PEP, MC-Kit, APNN, PRISM and SBML files keep the behaviour of nets with capacities, parallel arcs, equal arcs and unusual names; kinetic laws in SBML say when a reaction cannot take place, and its tokens are items, where COPASI used to take 100 tokens for 100 moles. Files are read in the encoding that they name. TikZ pictures compile whatever the names contain.
+
+**Published results.** All 43 CTL verdicts of the thesis that can be transcribed are now decided on complete state spaces: 41 agree. The conference room's graph has 8,444,887 states and 90,397,074 edges; 19 of its 21 verdicts agree and the two differences were already known. The worm model of Razzaq and Ahmad (2015), for which they used Snoopy, Charlie and PRISM, gives the 56 states, 273 edges and properties that they report from Charlie, and the exported PRISM file gives the same probabilities as the PRISM file that they published.
+
+**Fault trees.** Cut sets are counted in the decision diagram and listed up to 10,000, so a tree with 10^29 minimal cut sets takes a fraction of a second. k-of-n and XOR gates become counting places in the Petri net of a fault tree.
+
+**Editor and desktop app.** Long analyses run in a Web Worker and **Stop** ends them at once. Unsaved changes are still marked as unsaved after a reload, and a model that cannot be read no longer stops the app from starting. Ctrl+O, Ctrl+S and the other shortcuts work in the desktop app. Verdicts and plots of an older version of the model are marked as such. Number fields take what is typed. The drawing of a wide reachability graph opens on the initial marking, and the bar of the token game no longer covers the top of a net. The desktop app writes a file beside the old one before it replaces it. Pasting into another net class adapts the nodes and leaves out arcs that the class does not have. Offline, the web app opens as the app again after one of its pictures was opened in a tab.
+
+**Ambient nets.** Composing two nets refuses functions, observers and names that mean different things in the two nets, and logical places that would be joined by accident; the observers of both nets are kept.
+
+**Security.** Names and values cannot start formulas in CSV files or commands in TeX files. A file with many comments in front no longer takes hours to recognise. The desktop app only trusts files in its own folder as its page, and follows `PNS_DEV_URL` only in development. All libraries with known vulnerabilities were replaced (they were part of the packaging tools of the desktop app), new versions of libraries are used only after a week, and the release workflow names its actions by commit, gives Apple's secrets to the macOS build only and has a time limit for each job. The installers no longer contain source maps.
+
+**Sources of the two papers.** `docs/Published Papers` now has a README that names the survey of Petri net slicing and the HCII 2023 paper with their DOIs.
+
+**New tests.** 687 tests, 666 of them in 21 new files (and one more that runs on request), among them `edge-cases` in every engine package, `export-edge-cases` (263), `snoopy-edge-cases` (58), `andl-edge-cases` (57) and `pnml-edge-cases` (52) for the file formats, and `files`, `jobs`, `runs`, `autosave`, `numbers`, `replay`, `plot`, `declarations`, `reachability` and `desktop-files` for the editor and the desktop app.
+
+**Checked:** 2562 tests in 86 files pass (1875 before), typecheck clean, `pnpm test:deploy` passes and `pnpm audit` finds no known vulnerabilities. The 1,040 models in `docs/examples` were exported to PNML and to nine formats of other tools, read back with independent readers and played side by side with the original, without a difference in behaviour. PNML files take the same steps in pm4py and SNAKES, and PRISM files give the same Markov chains in Storm. Of 512 models with rates, 499 give the same curves in COPASI and 504 in libRoadRunner; the others have rates that jump. Of 908 PNML files from public collections 903 open without errors, and the other five contain mistakes themselves. The 22 coloured nets of the Model Checking Contest that can be counted have the published number of states.

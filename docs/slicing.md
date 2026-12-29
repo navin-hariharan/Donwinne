@@ -1,10 +1,10 @@
 # Slicing, stubborn sets and the verification framework
 
 Donwinne implements the Petri net slicing algorithms of the survey by Khan, Konios and Guelfi,
-*A Survey of Petri Nets Slicing* (ACM Computing Surveys 51(5), 2018), stubborn-set state space
-reduction, and the modelling and verification framework of Konios, Khan, Garcia-Constantino and
-Lopez-Nava, *A Modular Framework for Modelling and Verification of Activities in Ambient
-Intelligent Systems* (HCII 2023, LNCS 14029, pp. 503-530).
+[*A Survey of Petri Nets Slicing*](https://doi.org/10.1145/3241736) (ACM Computing Surveys 51(5), 2018), stubborn-set
+state space reduction, and the modelling and verification framework of Konios, Khan, Garcia-Constantino and
+Lopez-Nava, [*A Modular Framework for Modelling and Verification of Activities in Ambient
+Intelligent Systems*](https://doi.org/10.1007/978-3-031-35748-0_35) (HCII 2023, LNCS 14029, pp. 503-530).
 
 ## Contents
 

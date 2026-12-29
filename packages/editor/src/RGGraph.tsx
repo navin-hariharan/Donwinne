@@ -1,7 +1,7 @@
 // The reachability graph drawn as a graph: one box per state, one arrow per firing, laid out top to
 // bottom with ELK so the initial marking is at the top and the flow of the net reads downwards.
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 export interface RGNode {
   /** Short name, "M0" for the initial marking. */
@@ -96,11 +96,18 @@ export function RGGraph({ nodes, edges, onPick }: { nodes: RGNode[]; edges: RGEd
     // The graph is rebuilt only when a new exploration produces new arrays.
   }, [nodes, edges]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // A wide drawing opens on the initial marking, not on the empty corner to the left of it.
+  const box = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const first = laid?.nodes[0];
+    if (first && box.current) box.current.scrollLeft = first.x + first.w / 2 + 12 - box.current.clientWidth / 2;
+  }, [laid]);
+
   if (error) return <p className="error-text">Could not draw the graph: {error}</p>;
   if (!laid) return <p className="muted small">Drawing the graph…</p>;
   // Self-loops have no route from ELK; they are drawn as a small loop on the right of the state.
   return (
-    <div className="rg-graph" data-testid="rg-graph">
+    <div className="rg-graph" data-testid="rg-graph" ref={box}>
       {nodes.length > shown.length && <p className="muted small">Drawing the first {shown.length} of {nodes.length} states; the table lists them all.</p>}
       <svg width={laid.width} height={laid.height} viewBox={`-12 -12 ${laid.width} ${laid.height}`} role="group" aria-label="Reachability graph">
         <defs>

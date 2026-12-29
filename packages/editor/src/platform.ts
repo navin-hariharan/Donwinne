@@ -78,7 +78,7 @@ export type UpdateStatus =
 export type UpdateAction = "download" | "restart" | "later" | "open-page";
 
 export interface DesktopBridge {
-  /** Show an open dialog and read the chosen file as UTF-8 text. Null if cancelled. */
+  /** Show an open dialog and read the chosen file as text. Null if cancelled. */
   openFile(filters: FileFilter[]): Promise<OpenedFile | null>;
   /** Write text to `path`, or show a save dialog first when `path` is null. Null if cancelled. */
   saveFile(path: string | null, content: string, suggestedName: string, filters: FileFilter[]): Promise<{ path: string; name: string } | null>;

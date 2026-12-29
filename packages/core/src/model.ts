@@ -55,6 +55,14 @@ export function isFaultTree(c: NetClass): boolean {
   return FAULT_TREE_CLASSES.includes(c);
 }
 
+/**
+ * Whether a latest firing time says "never too late": inf, oo, w or ∞, unless a constant has that name.
+ */
+export function isInfinite(bound: string, constants: { has(name: string): boolean }): boolean {
+  const s = bound.trim();
+  return /^(inf|infinity|oo|w|∞)$/i.test(s) && !constants.has(s);
+}
+
 /** The time behaviour of a quantitative class, ignoring colour and fuzziness. */
 export function timeBase(c: NetClass): "stochastic" | "continuous" | "hybrid" | null {
   if (/Stochastic$|^stochastic$/.test(c)) return "stochastic";
@@ -97,6 +105,17 @@ export function arcKindsFor(c: NetClass): ArcKind[] {
 export interface Point {
   x: number;
   y: number;
+}
+
+/** The smallest and the largest of some numbers. Unlike Math.min(...), it takes any number of them. */
+export function extent(values: Iterable<number>): [number, number] {
+  let lo = Infinity;
+  let hi = -Infinity;
+  for (const v of values) {
+    if (v < lo) lo = v;
+    if (v > hi) hi = v;
+  }
+  return [lo, hi];
 }
 
 export interface Place {
@@ -357,6 +376,11 @@ export const NET_CLASS_LABELS: Record<NetClass, string> = {
 /** Net classes that allow read, inhibitor, reset and equal arcs. */
 export function allowsExtendedArcs(c: NetClass): boolean {
   return c !== "pt";
+}
+
+/** Whether an arc has a weight or an inscription. Reset and modifier arcs have no weight, but in a coloured net they can name colours. */
+export function hasInscription(kind: ArcKind, c: NetClass): boolean {
+  return c !== "freestyle" && (isColoured(c) || (kind !== "reset" && kind !== "modifier"));
 }
 
 export function defaultTransitionKind(c: NetClass): TransitionKind | undefined {
